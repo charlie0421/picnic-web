@@ -111,7 +111,8 @@ describe('GET /api/auth/callback — canonical redirect boundary', () => {
     const location = response.headers.get('location');
     expect(location).not.toBeNull();
     expect(new URL(location!).origin).toBe('https://www.picnic.fan');
-    expect(new URL(location!).pathname).toBe('/auth/auth-code-error');
+    expect(new URL(location!).pathname).toMatch(/^\/[a-z-]+\/login$/);
+    expect(location).not.toContain('provider');
   });
 
   it('uses only the configured site origin even if the env URL has a path', async () => {

@@ -10,6 +10,7 @@ import {
   resetLogoutStatus,
 } from './sign-out';
 import { registerDebugTools } from './debug-tools';
+import { createBrowserSessionCookies } from './browser-session-cookies';
 import {
   supabaseDebug,
   debugLog,
@@ -94,6 +95,8 @@ export function createBrowserSupabaseClient(): BrowserSupabaseClient {
         // storage / storageKey 오버라이드 없음 → SSR과 동일한 cookie 기반 세션 사용.
         debug: false,
       },
+      // 겹친 로그인 쿠키를 정리하고 호스트 전용으로만 쓴다. document 가 없는 환경(사전 렌더링)은 기본 동작 그대로다.
+      ...(typeof document === 'undefined' ? {} : { cookies: createBrowserSessionCookies(document, window.location) }),
       global: {
         fetch: supabaseAuthFetch,
         headers: {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * middleware 가 OAuth 콜백에서 PKCE 검증값을 지우지 않으면(__tests__/middleware/auth-callback-session.test.ts),
  * 폐기된 세션 쿠키가 남은 브라우저도 다시 로그인할 수 있어야 한다. 그 전제를 실제 라우트로 고정한다.
  * - 코드 교환은 검증값으로 성공한다.
- * - 새 세션 쿠키는 운영 도메인(.picnic.fan)에 쓰여, 같은 이름·도메인의 폐기된 쿠키를 덮어쓴다.
+ * - 새 세션 쿠키는 호스트 전용으로 쓰고, 예전 코드가 `.picnic.fan` 에 쓴 폐기된 쿠키는 만료시킨다.
  * 실제 @supabase/ssr·auth-js 를 쓰고 Supabase 서버만 가짜 fetch 로 바꾼다.
  */
 const SUPABASE_URL = 'https://api.picnic.test';
@@ -22,6 +22,7 @@ const user = { id: USER_ID, aud: 'authenticated', role: 'authenticated', email: 
 
 let requestCookies: Map<string, string>;
 vi.mock('next/headers', () => ({
+  headers: async () => new Headers({ host: 'www.picnic.fan', cookie: Array.from(requestCookies, ([name, value]) => `${name}=${value}`).join('; ') }),
   cookies: async () => ({ get: (name: string) => (requestCookies.has(name) ? { name, value: requestCookies.get(name)! } : undefined) }),
 }));
 
@@ -65,24 +66,25 @@ describe('/api/auth/callback with a revoked session cookie and a preserved verif
     vi.unstubAllGlobals();
   });
 
-  it('exchanges the code and writes the new session to .picnic.fan', async () => {
+  it('exchanges the code, writes the new session host-only and expires the .picnic.fan copy', async () => {
     const res = await GET(new Request('https://www.picnic.fan/api/auth/callback?code=oauth-code&next=%2Fko%2Fvote'));
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/token?grant_type=pkce'))).toBe(true);
     expect(res.status).toBe(307);
     expect(res.headers.get('location')).toBe('https://www.picnic.fan/ko/vote');
-    const session = res.headers.getSetCookie().find((line) => line.startsWith(`${STORAGE_KEY}=`));
+    const lines = res.headers.getSetCookie().filter((line) => line.startsWith(`${STORAGE_KEY}=`));
+    const session = lines.find((line) => !/Domain=/i.test(line));
     expect(session).toBeDefined();
     expect(session).toMatch(new RegExp(`^${STORAGE_KEY}=base64-[A-Za-z0-9_-]+;`));
-    expect(session).toMatch(/Domain=\.picnic\.fan/i);
     expect(session).not.toMatch(/Max-Age=0/i);
+    expect(lines.filter((line) => /Domain=\.picnic\.fan/i.test(line))).toEqual([expect.stringMatching(/^[^=]+=;.*Max-Age=0/i)]);
   });
 
-  it('control: without the verifier the exchange never reaches Supabase and the user lands on the error path', async () => {
+  it('control: without the verifier the exchange never reaches Supabase and the user lands on the login page with a message', async () => {
     requestCookies.delete(`${STORAGE_KEY}-code-verifier`);
     const res = await GET(new Request('https://www.picnic.fan/api/auth/callback?code=oauth-code&next=%2Fko%2Fvote'));
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/token?grant_type=pkce'))).toBe(false);
-    expect(res.headers.get('location')).toMatch(/^https:\/\/www\.picnic\.fan\/auth\/auth-code-error\?/);
+    expect(res.headers.get('location')).toBe('https://www.picnic.fan/ko/login?error=auth_exchange_failed');
   });
 });

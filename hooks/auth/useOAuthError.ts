@@ -41,6 +41,9 @@ export function useOAuthError(
       const authErrorLabel = t('login_error_auth') || '인증 오류';
       let errorMessage = `${authErrorLabel}: ${decodeURIComponent(errorDescription || error)}`;
 
+      // /api/auth/callback 이 로그인 코드를 세션으로 바꾸지 못했다(만료·재사용·검증값 없음). 다시 시도하면 된다.
+      if (error === 'auth_exchange_failed') errorMessage = t('login_error_oauth_issue');
+
       if (error === 'bad_oauth_state') {
         errorMessage =
           t('login_error_security_cancel') ||

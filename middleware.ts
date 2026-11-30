@@ -1,9 +1,10 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from "./config/settings";
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
+import { createServerClient } from '@supabase/ssr';
 import { AUTH_CALLBACK_PATH, STATIC_ASSET_PATH, decideLocaleRoute, resolvePreferredLanguage } from './lib/i18n/locale-routing';
 import { chartHostPath } from './lib/charts/contract';
+import { createSessionCookieStore } from './lib/supabase/session-cookies';
 
 function isLoginPath(pathname: string): boolean {
   // /login, /ko/login, /en/login 등
@@ -72,9 +73,16 @@ export async function middleware(req: NextRequest) {
     return redirect;
   }
 
+  // 로그인 쿠키. 같은 이름의 사본이 두 벌 와도 하나를 고르고, 쓸 때는 호스트 전용으로 쓴다(lib/supabase/session-cookies.ts).
+  // 검증값은 지우지 않는다: 갱신에 실패한 세션을 지우면서 다른 탭에서 진행 중인 로그인까지 끊지 않는다.
+  const sessionCookies = createSessionCookieStore(req.headers.get('cookie'), req.headers.get('host'), { keepVerifier: true });
+  const forwardedHeaders = buildForwardedRequestHeaders(req);
+  const forwardedCookie = sessionCookies.requestHeader();
+  if (forwardedCookie !== null) forwardedHeaders.set('cookie', forwardedCookie);
+
   // Create a response that we can modify cookies on
   const res = NextResponse.next({
-    request: { headers: buildForwardedRequestHeaders(req) },
+    request: { headers: forwardedHeaders },
   });
 
   // 인앱 브라우저 (KakaoTalk, Twitter/X, Facebook, Instagram, Line, NAVER) hard redirect.
@@ -127,28 +135,8 @@ export async function middleware(req: NextRequest) {
     return res;
   }
 
-  // Create a Supabase client that reads/writes cookies via the middleware response
-  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-    cookies: {
-      get(name: string) {
-        return req.cookies.get(name)?.value;
-      },
-      set(name: string, value: string, options: CookieOptions) {
-        try {
-          res.cookies.set({ name, value, ...options });
-        } catch (_) {
-          // Ignore set errors in middleware
-        }
-      },
-      remove(name: string, options: CookieOptions) {
-        try {
-          res.cookies.set({ name, value: '', ...options });
-        } catch (_) {
-          // Ignore delete errors in middleware
-        }
-      },
-    },
-  });
+  // 이 클라이언트가 쓴 쿠키는 sessionCookies 에 모였다가, 돌려줄 응답이 정해진 뒤 한 번에 실린다.
+  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, { cookies: sessionCookies.cookies });
 
   // 세션 갱신·검증은 getClaims 로 한다 — 만료 access token 은 refresh 하고(쿠키 갱신),
   // 비대칭 서명 키(ES256 JWKS)면 Auth 서버 왕복 없이 로컬에서 JWT 를 검증한다(HS 토큰은 SDK 가 getUser 로 폴백).
@@ -188,19 +176,8 @@ export async function middleware(req: NextRequest) {
             redirectUrl.searchParams.set('error', 'withdrawn');
 
             const blockRes = NextResponse.redirect(redirectUrl);
-            // signOut 에서 cleared 된 쿠키들을 응답에 복사
-            for (const cookie of res.cookies.getAll()) {
-              blockRes.cookies.set({
-                name: cookie.name,
-                value: cookie.value,
-                path: cookie.path,
-                maxAge: cookie.maxAge,
-                domain: cookie.domain,
-                secure: cookie.secure,
-                sameSite: cookie.sameSite,
-                httpOnly: cookie.httpOnly,
-              });
-            }
+            // signOut 이 지운 쿠키를 이 응답에 싣는다
+            sessionCookies.applyTo(blockRes);
             return blockRes;
           }
         } catch (_) {
@@ -212,6 +189,7 @@ export async function middleware(req: NextRequest) {
     // Ignore auth errors in middleware
   }
 
+  sessionCookies.applyTo(res);
   return res;
 }
 

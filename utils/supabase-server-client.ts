@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cache } from "react";
 import type { CookieOptions } from "@supabase/ssr";
+import { isVerifierCookie, parseCookiePairs, resolveSessionCookies } from "@/lib/supabase/session-cookies";
 
 /**
  * 서버 환경 체크 - 엄격한 검증
@@ -22,12 +23,15 @@ function assertServerEnvironment() {
  */
 async function createSafeCookieStore() {
   try {
-    const { cookies } = await import("next/headers");
+    const { cookies, headers } = await import("next/headers");
     
     const cookieStore = await cookies();
+    // 같은 이름의 로그인 쿠키가 두 벌 오면 다른 서버 코드와 같은 사본을 읽는다(lib/supabase/session-cookies.ts).
+    const session = resolveSessionCookies(parseCookiePairs((await headers()).get("cookie")));
     
     return {
       get: (name: string) => {
+        if (session.stale && session.names.has(name)) return session.values.get(name);
         try {
           const cookie = cookieStore.get(name);
           return cookie?.value;
@@ -44,6 +48,7 @@ async function createSafeCookieStore() {
         }
       },
       remove: (name: string, options?: CookieOptions) => {
+        if (isVerifierCookie(name)) return; // 검증값은 코드 교환만 지운다
         try {
           cookieStore.delete(name);
         } catch (error) {

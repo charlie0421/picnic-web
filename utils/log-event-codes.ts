@@ -21,6 +21,7 @@ export const LOG_EVENT_CODES = [
   'auth.apple.failed',
   'auth.apple.post.unhandled',
   'auth.apple.token_verify.failed',
+  'auth.callback.exchange.failed',
   'auth.callback.get.unhandled',
   'auth.callback.signout.failed',
   'auth.callback.withdrawal.failed',

@@ -1,0 +1,140 @@
+import { CookieJar } from 'jsdom';
+
+/**
+ * 로그인 쿠키 시험 도구. 쿠키 저장소는 jsdom 의 tough-cookie(RFC 6265)라 같은 이름의 쿠키를
+ * 호스트 전용과 `.picnic.fan` 두 범위로 실제 브라우저처럼 따로 보관하고, 만든 순서로 보낸다.
+ * 가짜 Auth 서버는 refresh token 을 매번 바꾸고, 지난 토큰을 다시 쓰면 세션을 폐기한다(재사용 허용 시간 0초).
+ */
+export const SUPABASE_URL = 'https://api.picnic.fan';
+export const STORAGE_KEY = 'sb-api-auth-token';
+export const VERIFIER_KEY = `${STORAGE_KEY}-code-verifier`;
+export const SITE = 'https://www.picnic.fan';
+export const USER_ID = '00000000-0000-0000-0000-000000000001';
+
+const base64url = (text: string) => Buffer.from(text, 'utf8').toString('base64url');
+export const encoded = (value: unknown) => `base64-${base64url(JSON.stringify(value))}`;
+export const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+export type FixtureSession = {
+  access_token: string;
+  refresh_token: string;
+  token_type: 'bearer';
+  expires_in: number;
+  expires_at: number;
+  user: Record<string, unknown>;
+};
+
+export function session(refreshToken: string, expiresAt: number, options: { padding?: number; userId?: string } = {}): FixtureSession {
+  const id = options.userId ?? USER_ID;
+  const jwt = [
+    base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' })),
+    base64url(JSON.stringify({ sub: id, exp: expiresAt, role: 'authenticated', aud: 'authenticated' })),
+    base64url('signature'),
+  ].join('.');
+  return {
+    access_token: jwt,
+    refresh_token: refreshToken,
+    token_type: 'bearer',
+    expires_in: 3600,
+    expires_at: expiresAt,
+    // padding 은 세션을 3180자보다 길게 만들어 조각 쿠키(.0, .1, …)로 나뉘게 한다.
+    user: { id, aud: 'authenticated', role: 'authenticated', email: 'user@example.test', padding: 'x'.repeat(options.padding ?? 0) },
+  };
+}
+
+export function cookiePairs(value: FixtureSession): [string, string][] {
+  const text = encoded(value);
+  if (text.length <= 3180) return [[STORAGE_KEY, text]];
+  const chunks = text.match(/.{1,3180}/g)!;
+  return chunks.map((chunk, index) => [`${STORAGE_KEY}.${index}`, chunk]);
+}
+
+export class Browser {
+  readonly jar = new CookieJar();
+  constructor(readonly origin = SITE) {}
+
+  put(value: FixtureSession, scope: 'host' | 'shared') {
+    for (const [name, text] of cookiePairs(value)) this.putCookie(name, text, scope);
+  }
+  putCookie(name: string, value: string, scope: 'host' | 'shared') {
+    const domain = scope === 'shared' ? '; Domain=.picnic.fan' : '';
+    this.jar.setCookieSync(`${name}=${value}; Path=/; Max-Age=34560000; SameSite=Lax${domain}`, this.origin);
+  }
+  header() {
+    return this.jar.getCookieStringSync(this.origin);
+  }
+  receive(response: { headers: Headers }) {
+    for (const line of response.headers.getSetCookie()) {
+      this.jar.setCookieSync(line, this.origin, { ignoreError: true });
+    }
+  }
+  /** 저장된 로그인 쿠키를 `이름@범위` 로 돌려준다. */
+  scopes(match: RegExp = /auth-token/) {
+    return this.jar
+      .getCookiesSync(this.origin)
+      .filter((cookie) => match.test(cookie.key))
+      .map((cookie) => `${cookie.key}@${cookie.hostOnly ? 'host' : 'shared'}`)
+      .sort();
+  }
+  /** 호스트 전용 사본만 모아 해석한 세션. */
+  hostSession(): FixtureSession | null {
+    const own = new Map(
+      this.jar.getCookiesSync(this.origin).filter((cookie) => cookie.hostOnly).map((cookie) => [cookie.key, cookie.value]),
+    );
+    let text = own.get(STORAGE_KEY) ?? '';
+    for (let i = 0; !own.has(STORAGE_KEY) && own.has(`${STORAGE_KEY}.${i}`); i += 1) text += own.get(`${STORAGE_KEY}.${i}`);
+    if (!text) return null;
+    return JSON.parse(Buffer.from(text.replace(/^base64-/, ''), 'base64url').toString('utf8'));
+  }
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', 'x-supabase-api-version': '2024-01-01' },
+  });
+
+export class AuthServer {
+  /** 지금 유효한 refresh token. null 이면 세션이 폐기됐다. */
+  current: string | null;
+  reused: string[] = [];
+  refreshed: string[] = [];
+  exchanged = 0;
+  padding = 0;
+  withdrawn = false;
+  private sequence = 0;
+
+  constructor(current: string | null) {
+    this.current = current;
+  }
+
+  readonly fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes('/token?grant_type=refresh_token')) {
+      const { refresh_token: token } = JSON.parse(String(init?.body));
+      this.refreshed.push(token);
+      if (token !== this.current) {
+        this.reused.push(token);
+        this.current = null;
+        return json({ code: 'refresh_token_already_used', error_code: 'refresh_token_already_used', message: 'Invalid Refresh Token: Already Used' }, 400);
+      }
+      return json(this.issue('rotated'));
+    }
+    if (url.includes('/token?grant_type=pkce')) {
+      this.exchanged += 1;
+      return json(this.issue('login'));
+    }
+    if (url.includes('/rest/v1/user_profiles')) {
+      return json(this.withdrawn ? { deleted_at: '2026-01-01T00:00:00Z' } : null);
+    }
+    if (url.includes('/auth/v1/user')) return json(session('unused', nowSeconds() + 3600).user);
+    if (url.includes('/auth/v1/logout')) return new Response(null, { status: 204 });
+    return json({}, 404);
+  };
+
+  private issue(kind: string) {
+    this.sequence += 1;
+    this.current = `${kind}-${this.sequence}`;
+    return session(this.current, nowSeconds() + 3600, { padding: this.padding });
+  }
+}

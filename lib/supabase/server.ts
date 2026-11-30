@@ -5,24 +5,7 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { cookies, headers } from 'next/headers'
 import { SupabaseAuthError } from './error'
 import { createClient, AuthSessionMissingError } from '@supabase/supabase-js'
-
-function resolveCookieDomain(hostname: string | null | undefined) {
-  if (!hostname) return undefined;
-  // 로컬/개발 환경: 도메인 강제 설정 금지 (host-only 쿠키)
-  if (
-    hostname.includes('localhost') ||
-    hostname.startsWith('127.') ||
-    hostname.endsWith('.local')
-  ) {
-    return undefined;
-  }
-  // 프로덕션 도메인: picnic.fan 하위 도메인에서만 루트 도메인으로 고정
-  if (hostname === 'picnic.fan' || hostname.endsWith('.picnic.fan')) {
-    return '.picnic.fan';
-  }
-  // 이외 호스트(프리뷰/브랜치 등): 잘못된 크로스 도메인 방지를 위해 도메인 미설정
-  return undefined;
-}
+import { isVerifierCookie, parseCookiePairs, resolveSessionCookies } from './session-cookies'
 
 export async function createSupabaseServerClient(): Promise<SupabaseClient<Database>> {
   const cookieStore = await cookies()
@@ -36,9 +19,18 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient<Datab
     throw new Error("NEXT_PUBLIC_SUPABASE_ANON_KEY is not set in environment variables.");
   }
 
-  const reqHeaders = await headers();
-  const currentHost = reqHeaders.get('host');
-  const cookieDomain = resolveCookieDomain(currentHost);
+  // 같은 이름의 로그인 쿠키가 두 벌 오면 cookies() 는 마지막 것을 준다. 어디서나 같은 사본을 쓰도록 직접 고른다.
+  // 겹치지 않으면 cookies() 를 그대로 읽는다 — middleware 가 이 요청에서 갱신한 값은 거기에만 있다.
+  const session = resolveSessionCookies(parseCookiePairs((await headers()).get('cookie')));
+  // 로그인 쿠키는 호스트 전용으로만 쓴다(session-cookies.ts). 여기서는 `.picnic.fan` 사본을 만료시킬 수 없다 —
+  // cookies() 는 이름마다 하나만 쓴다. 남은 사본은 다음 페이지 요청과 브라우저가 정리하고, 그때까지 모두 새 사본을 고른다.
+  const write = (name: string, value: string, { domain: _domain, ...options }: CookieOptions) => {
+    try {
+      cookieStore.set({ name, value, ...options });
+    } catch {
+      // Server Component 에서는 쓸 수 없다
+    }
+  };
 
   return createServerClient<Database>(
     supabaseUrl,
@@ -46,34 +38,15 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient<Datab
     {
       cookies: {
         get(name: string) {
+          if (session.stale && session.names.has(name)) return session.values.get(name);
           return cookieStore.get(name)?.value
         },
         set(name: string, value: string, options: CookieOptions) {
-          try {
-            const sanitized: CookieOptions = { ...options };
-            // 도메인 강제/제거 정책 적용
-            if (cookieDomain) {
-              sanitized.domain = cookieDomain;
-            } else if (sanitized.domain) {
-              delete sanitized.domain;
-            }
-            cookieStore.set({ name, value, ...sanitized })
-          } catch (error) {
-            // The `set` method was called from a Server Component.
-          }
+          write(name, value, options);
         },
         remove(name: string, options: CookieOptions) {
-          try {
-            const sanitized: CookieOptions = { ...options };
-            if (cookieDomain) {
-              sanitized.domain = cookieDomain;
-            } else if (sanitized.domain) {
-              delete sanitized.domain;
-            }
-            cookieStore.set({ name, value: '', ...sanitized })
-          } catch (error) {
-            // The `delete` method was called from a Server Component.
-          }
+          // 검증값은 코드 교환만 지운다. 갱신에 실패한 API 요청이 진행 중인 로그인을 끊지 않게 한다.
+          if (!isVerifierCookie(name)) write(name, '', options);
         },
       },
     }

@@ -78,11 +78,12 @@ describe('middleware and a stale session on the OAuth callback', () => {
     vi.unstubAllGlobals();
   });
 
-  it('control: on an ordinary page the failed refresh removes the session and the verifier', async () => {
+  it('control: on an ordinary page the failed refresh removes the session but keeps the verifier of a login in progress', async () => {
     const res = await middleware(request('/ko/vote'));
 
     expect(refreshCalls(fetchMock).length).toBeGreaterThan(0);
-    expect(deletedCookies(res)).toEqual(expect.arrayContaining([STORAGE_KEY, VERIFIER_KEY]));
+    expect(deletedCookies(res)).toContain(STORAGE_KEY);
+    expect(deletedCookies(res)).not.toContain(VERIFIER_KEY);
   });
 
   it.each([

@@ -1,0 +1,259 @@
+/**
+ * 로그인 쿠키의 범위와 중복.
+ *
+ * 로그인 쿠키(`sb-<project>-auth-token`, 길면 조각 `.0`·`.1`…)는 **호스트 전용으로만 쓴다.**
+ * 예전 코드는 `/api/auth/callback` 과 서버 클라이언트가 `Domain=.picnic.fan` 으로, middleware 와 브라우저가
+ * 호스트 전용으로 썼다. 브라우저는 범위가 다른 같은 이름의 쿠키를 따로 보관하고 함께 보낸다. 읽는 쪽마다 다른 사본을
+ * 골라 지난 refresh token 을 다시 쓰면 Supabase 가 세션을 폐기하고, 그 뒤로 로그인이 끝까지 되지 않는다(2026-11-25, 11-30).
+ *
+ * 지키는 규칙
+ * - 읽기: 두 사본이 있으면 **가장 최근에 발급된 세션 하나**를 모든 곳이 똑같이 고른다(`resolveSessionCookies`).
+ * - 쓰기: 호스트 전용으로 쓰고, 같은 이름의 `.picnic.fan` 사본을 만료시킨다. 조각 일부만 바뀌어도 전부 다시 쓴다.
+ *   바뀌지 않은 조각이 `.picnic.fan` 사본에만 있을 수 있기 때문이다.
+ * - 정리: 세션을 바꾸지 않는 서버 응답은 쿠키를 쓰지 않는다. 늦게 도착한 응답이 그사이 갱신된 세션을 옛 값으로
+ *   덮을 수 있다. 남은 사본은 브라우저가 읽는 즉시 정리한다(`browser-session-cookies.ts`).
+ *
+ * 이 파일은 middleware(edge)·서버·브라우저가 함께 쓴다. 한 환경에만 있는 API 를 쓰지 않는다.
+ */
+import type { CookieOptions } from '@supabase/ssr';
+
+export const SHARED_COOKIE_DOMAIN = '.picnic.fan';
+
+const SESSION_NAME = /^(sb-.+-auth-token)(?:\.(0|[1-9]\d*))?$/;
+/** PKCE 검증값: `-code-verifier`, `-flow-<id>-code-verifier`, `-flows-code-verifier` 와 그 조각 */
+const VERIFIER_NAME = /^sb-.+-auth-token-(?:.*-)?code-verifier(?:\.\d+)?$/;
+/** 같은 이름이 이보다 많이 오면 나머지 조합은 보지 않는다(요청마다 하는 일의 상한). */
+const MAX_COMBINATIONS = 64;
+/** @supabase/ssr 의 기본 쿠키 옵션 */
+const DEFAULT_OPTIONS: CookieOptions = { path: '/', sameSite: 'lax', httpOnly: false, maxAge: 400 * 24 * 60 * 60 };
+
+export type CookiePair = { name: string; value: string; raw: string };
+export type CookieWrite = { name: string; value: string; options?: CookieOptions };
+
+export type SessionCookies = {
+  /** 고른 세션의 쿠키. 이름마다 하나다. */
+  values: Map<string, string>;
+  /** 고른 쿠키의 원본. 요청 헤더를 다시 만들 때 쓴다. */
+  kept: Set<CookiePair>;
+  /** 요청에 실린 모든 로그인 쿠키 이름 */
+  names: Set<string>;
+  /** 고르지 않은 사본이나 남은 조각이 있으면 true */
+  stale: boolean;
+};
+
+export const isSessionCookie = (name: string) => SESSION_NAME.test(name);
+export const isVerifierCookie = (name: string) => VERIFIER_NAME.test(name);
+
+/** 예전 코드가 로그인 쿠키를 쓰던 공유 도메인. 우리 도메인이 아니면 null(로컬, *.vercel.app). */
+export function sharedCookieDomain(host: string | null | undefined): string | null {
+  const hostname = (host ?? '').toLowerCase().replace(/:\d+$/, '');
+  return hostname === 'picnic.fan' || hostname.endsWith(SHARED_COOKIE_DOMAIN) ? SHARED_COOKIE_DOMAIN : null;
+}
+
+export function parseCookiePairs(header: string | null | undefined): CookiePair[] {
+  const pairs: CookiePair[] = [];
+  for (const part of (header ?? '').split(';')) {
+    const raw = part.trim();
+    const at = raw.indexOf('=');
+    if (at < 1) continue;
+    let value = raw.slice(at + 1);
+    if (value.length > 1 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      // 깨진 % 표기는 받은 그대로 둔다
+    }
+    pairs.push({ name: raw.slice(0, at), value, raw });
+  }
+  return pairs;
+}
+
+/** 쿠키 값이 세션이면 만료 시각(초), 아니면 null. 값을 믿지 않으며 던지지 않는다. */
+function sessionExpiry(text: string): number | null {
+  try {
+    let json = text;
+    if (text.startsWith('base64-')) {
+      const binary = atob(text.slice(7).replace(/-/g, '+').replace(/_/g, '/'));
+      json = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+    }
+    const session = JSON.parse(json);
+    if (typeof session?.access_token !== 'string' || typeof session?.refresh_token !== 'string') return null;
+    return Number.isFinite(session.expires_at) ? session.expires_at : 0;
+  } catch {
+    return null;
+  }
+}
+
+/** 조각을 이어 붙인 후보. `copy` 는 겹친 조각을 몇 번째 사본에서 골랐는지다: 아직 모르면 null, 섞였으면 -1. */
+type Candidate = { pairs: CookiePair[]; copy: number | null };
+
+/**
+ * 한 세션 이름에 대해 가능한 사본을 모두 보고 가장 최근에 발급된 것을 고른다.
+ * 만료 시각은 첫 조각에 있어, 새 사본의 첫 조각과 옛 사본의 뒷조각을 이어도 같은 시각이 나올 수 있다.
+ * 그래서 시각이 같으면 **한 사본에서만 고른 것**을 먼저 쓴다. 섞인 것을 고르면 사용자 정보가 옛 사본의 것이 된다.
+ * 브라우저는 만든 순서로 보내고 한 사본의 조각은 함께 만들어지므로, 겹친 조각에서 같은 번째는 같은 사본이다.
+ */
+function pickSession(base: string, copies: Map<string, CookiePair[]>): CookiePair[] | null {
+  let best: { pairs: CookiePair[]; expiry: number; whole: boolean } | null = null;
+  const consider = ({ pairs, copy }: Candidate) => {
+    const expiry = sessionExpiry(pairs.map((pair) => pair.value).join(''));
+    if (expiry === null) return;
+    const whole = copy !== -1;
+    // 모두 같으면 나중 것(더 늦게 만든 쿠키)
+    if (!best || expiry > best.expiry || (expiry === best.expiry && (whole || !best.whole))) best = { pairs, expiry, whole };
+  };
+  (copies.get(base) ?? []).forEach((pair) => consider({ pairs: [pair], copy: null }));
+  let partial: Candidate[] = [{ pairs: [], copy: null }];
+  for (let index = 0; ; index += 1) {
+    const chunk = copies.get(`${base}.${index}`);
+    if (!chunk) break;
+    partial = partial
+      .flatMap((head) =>
+        chunk.map((pair, at) => ({
+          pairs: [...head.pairs, pair],
+          copy: chunk.length === 1 ? head.copy : head.copy === null || head.copy === at ? at : -1,
+        })),
+      )
+      .slice(-MAX_COMBINATIONS);
+    partial.forEach(consider);
+  }
+  return (best as { pairs: CookiePair[] } | null)?.pairs ?? null;
+}
+
+export function resolveSessionCookies(pairs: CookiePair[]): SessionCookies {
+  const groups = new Map<string, Map<string, CookiePair[]>>();
+  for (const pair of pairs) {
+    const base = SESSION_NAME.exec(pair.name)?.[1];
+    if (!base) continue;
+    const copies = groups.get(base) ?? new Map<string, CookiePair[]>();
+    copies.set(pair.name, [...(copies.get(pair.name) ?? []), pair]);
+    groups.set(base, copies);
+  }
+  const result: SessionCookies = { values: new Map(), kept: new Set(), names: new Set(), stale: false };
+  groups.forEach((copies, base) => {
+    const picked = pickSession(base, copies);
+    let total = 0;
+    copies.forEach((list, name) => {
+      result.names.add(name);
+      total += list.length;
+      // 읽을 수 있는 사본이 없으면 손대지 않는다 — 이름마다 마지막 값(Next 의 cookies() 와 같다)
+      if (!picked) result.values.set(name, list[list.length - 1].value);
+      if (!picked) list.forEach((pair) => result.kept.add(pair));
+    });
+    for (const pair of picked ?? []) {
+      result.values.set(pair.name, pair.value);
+      result.kept.add(pair);
+    }
+    if (picked && picked.length !== total) result.stale = true;
+  });
+  return result;
+}
+
+export function serializeCookie({ name, value, options = {} }: CookieWrite): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.path ?? '/'}`];
+  if (options.domain) parts.push(`Domain=${options.domain}`);
+  if (typeof options.maxAge === 'number') parts.push(`Max-Age=${Math.floor(options.maxAge)}`);
+  if (options.expires) parts.push(`Expires=${new Date(options.expires).toUTCString()}`);
+  if (options.httpOnly) parts.push('HttpOnly');
+  if (options.secure) parts.push('Secure');
+  const sameSite = options.sameSite === true ? 'strict' : options.sameSite;
+  if (sameSite) parts.push(`SameSite=${sameSite[0].toUpperCase()}${sameSite.slice(1)}`);
+  return parts.join('; ');
+}
+
+/** `.picnic.fan` 사본을 만료시키는 Set-Cookie 한 줄 */
+export const expiredSharedCookie = (name: string) =>
+  serializeCookie({ name, value: '', options: { path: '/', domain: SHARED_COOKIE_DOMAIN, maxAge: 0, sameSite: 'lax' } });
+
+const hostOnly = ({ domain: _domain, ...options }: CookieOptions): CookieOptions => options;
+
+/** 클라이언트가 쓴 것을 실제로 보낼 쿠키로 바꾼다: 호스트 전용 쿠키와, 만료시킬 `.picnic.fan` 사본의 이름. */
+export function planSessionCookies(
+  session: SessionCookies,
+  writes: CookieWrite[],
+  host: string | null | undefined,
+): { cookies: CookieWrite[]; expireShared: string[] } {
+  const asWritten = writes.map((write) => ({ ...write, options: hostOnly(write.options ?? DEFAULT_OPTIONS) }));
+  if (!sharedCookieDomain(host)) return { cookies: asWritten, expireShared: [] };
+
+  const cookies = asWritten.filter((write) => !isSessionCookie(write.name));
+  const expireShared = new Set(cookies.filter((write) => isVerifierCookie(write.name)).map((write) => write.name));
+  const sessionWrites = asWritten.filter((write) => isSessionCookie(write.name));
+  if (sessionWrites.length === 0) return { cookies, expireShared: Array.from(expireShared) };
+
+  // 쓴 세션과 이름이 같은 것만 다룬다. 다른 프로젝트 이름의 쿠키는 건드리지 않는다.
+  const bases = new Set(sessionWrites.map((write) => SESSION_NAME.exec(write.name)![1]));
+  const mine = (name: string) => bases.has(SESSION_NAME.exec(name)![1]);
+  const final = new Map(Array.from(session.values).filter(([name]) => mine(name)));
+  const options = new Map<string, CookieOptions>();
+  for (const write of sessionWrites) {
+    options.set(write.name, write.options);
+    if (write.value) final.set(write.name, write.value);
+    else final.delete(write.name);
+  }
+  const liveOptions = sessionWrites.find((write) => write.value)?.options ?? DEFAULT_OPTIONS;
+  const names = new Set([...Array.from(session.names).filter(mine), ...sessionWrites.map((write) => write.name)]);
+  names.forEach((name) => {
+    expireShared.add(name);
+    cookies.push(
+      final.has(name)
+        ? { name, value: final.get(name)!, options: options.get(name) ?? liveOptions }
+        : { name, value: '', options: { ...liveOptions, ...options.get(name), maxAge: 0 } },
+    );
+  });
+  return { cookies, expireShared: Array.from(expireShared) };
+}
+
+type CookieResponse = { headers: Headers; cookies: { set(cookie: { name: string; value: string } & CookieOptions): unknown } };
+
+/**
+ * 요청 하나의 로그인 쿠키. `cookies` 를 createServerClient 에 넘기고, 응답을 만든 뒤 `applyTo` 를 한 번 부른다.
+ * `keepVerifier` 는 PKCE 검증값을 건드리지 않게 한다. 검증값은 코드 교환만 지울 수 있다 — 갱신에 실패한 세션을
+ * 지우면서 함께 지우면(auth-js `_removeSession`), 다른 탭에서 진행 중인 로그인이 끝나지 못한다.
+ */
+export function createSessionCookieStore(
+  header: string | null | undefined,
+  host: string | null | undefined,
+  { keepVerifier = false }: { keepVerifier?: boolean } = {},
+) {
+  const pairs = parseCookiePairs(header);
+  const session = resolveSessionCookies(pairs);
+  const writes = new Map<string, CookieWrite>();
+  return {
+    cookies: {
+      getAll(): { name: string; value: string }[] {
+        const current = new Map<string, string>();
+        for (const pair of pairs) if (!isSessionCookie(pair.name)) current.set(pair.name, pair.value);
+        session.values.forEach((value, name) => current.set(name, value));
+        writes.forEach((write) => {
+          if (write.value) current.set(write.name, write.value);
+          else current.delete(write.name);
+        });
+        return Array.from(current, ([name, value]) => ({ name, value }));
+      },
+      setAll(list: CookieWrite[]): void {
+        for (const write of list) {
+          if (keepVerifier && isVerifierCookie(write.name)) continue;
+          writes.set(write.name, write);
+        }
+      },
+    },
+    /** 이 요청의 세션을 모두 지운다(받은 사본과 방금 쓴 것). */
+    clearSession(): void {
+      for (const name of [...Array.from(session.names), ...Array.from(writes.keys())]) {
+        if (isSessionCookie(name)) writes.set(name, { name, value: '', options: { ...DEFAULT_OPTIONS, maxAge: 0 } });
+      }
+    },
+    /** 사본이 겹쳐 온 요청이면 고른 것만 남긴 Cookie 헤더, 아니면 null(그대로 넘긴다). */
+    requestHeader(): string | null {
+      if (!session.stale) return null;
+      return pairs.filter((pair) => !isSessionCookie(pair.name) || session.kept.has(pair)).map((pair) => pair.raw).join('; ');
+    },
+    /** 응답에 쓴다. ResponseCookies 는 이름마다 하나만 담으므로 만료 줄은 모든 `cookies.set` 뒤에 직접 덧붙인다. */
+    applyTo(response: CookieResponse, extra: CookieOptions = {}): void {
+      const plan = planSessionCookies(session, Array.from(writes.values()), host);
+      for (const { name, value, options } of plan.cookies) response.cookies.set({ ...extra, ...options, name, value });
+      for (const name of plan.expireShared) response.headers.append('set-cookie', expiredSharedCookie(name));
+    },
+  };
+}
