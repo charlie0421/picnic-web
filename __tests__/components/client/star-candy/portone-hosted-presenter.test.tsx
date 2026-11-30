@@ -38,13 +38,15 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const sdk = { storeId: 'store-live', channelKey: 'channel-key-live', paymentId: PAYMENT, totalAmount: 1000, currency: 'KRW',
   payMethod: 'CARD', easyPayProvider: null, buyer: 'NONE', productType: 'DIGITAL', virtualAccountValidHours: null, giftCertificateType: null,
   isTestChannel: false };
-type Routes = { order?: () => Response; checkout?: () => Response; confirm?: () => Response; lookup?: () => Response };
+type Routes = { order?: () => Response; checkout?: () => Response; confirm?: () => Response; lookup?: () => Response;
+  status?: () => Response; wallet?: () => Response };
 function server(routes: Routes = {}) {
-  const calls: { url: string; body: any }[] = [];
+  const calls: { url: string; method?: string; body: any }[] = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     // The optional IP lookup in location detection gets a 404 and is ignored by the app; it is not a payment call.
     if (!url.startsWith('/api/')) return json({ error: 'NOT_FOUND' }, 404);
-    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (url === '/api/user/wallet' && routes.wallet) return routes.wallet();
     if (url === '/api/payment/orders') return (routes.order ?? (() => json({ contractVersion: 'web-payment-order.v1', orderId: ORDER,
       quoteId: ORDER, replayed: false, quote: { productId: 'STAR_100', productName: 'Star 100', provider: 'portone', environment: 'LIVE',
         billingCountry: 'KR', amountMinor: '1000', currency: 'KRW', acceptedPolicyVersion: 'policy-1', expiresAt: future() } })))();
@@ -52,16 +54,24 @@ function server(routes: Routes = {}) {
       environment: 'LIVE', productId: 'STAR_100', expiresAt: future(), continuation: `v1.9999999999.${'A'.repeat(43)}`, sdk })))();
     if (url.endsWith('/portone/hosted/confirm')) return (routes.confirm ?? (() => json({ state: 'PENDING', orderId: ORDER })))();
     if (url.endsWith('/portone/hosted/lookup')) return (routes.lookup ?? (() => json({ state: 'PENDING', orderId: ORDER })))();
+    if (url.endsWith('/portone/hosted/status')) return (routes.status ?? (() => json({ state: 'PENDING', orderId: ORDER })))();
     return json({ error: 'NOT_FOUND' }, 404);
   });
   vi.stubGlobal('fetch', fetchMock);
   return calls;
 }
 let rerenderPresenter: () => void = () => undefined;
-async function renderPresenter(strict = false) {
+async function renderPresenter(strict = false, withWallet = false) {
   const { StarCandyProductsPresenter } = await import('@/components/client/star-candy/StarCandyProductsPresenter');
+  const { SWRConfig } = await import('swr');
+  const { useWalletSummary } = await import('@/hooks/useWalletSummary');
+  function WalletBalance() {
+    const { wallet } = useWalletSummary();
+    return <output aria-label="wallet balance">{wallet?.star}/{wallet?.bonus}</output>;
+  }
   const element = () => {
-    const tree = <StarCandyProductsPresenter products={products} error={null} />;
+    const presenter = <StarCandyProductsPresenter products={products} error={null} />;
+    const tree = withWallet ? <SWRConfig value={{ provider: () => new Map() }}>{presenter}<WalletBalance /></SWRConfig> : presenter;
     return strict ? <StrictMode>{tree}</StrictMode> : tree;
   };
   const view = render(element());
@@ -84,7 +94,7 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/ko/star-candy');
   Object.defineProperty(window.navigator, 'language', { value: 'ko-KR', configurable: true });
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); delete (window as any).PortOne; });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); delete (window as any).PortOne; });
 
 describe('star-candy PortOne purchase for a regular customer', () => {
   it('keeps the button disabled and PortOne hidden by default', async () => {
@@ -161,6 +171,80 @@ describe('star-candy PortOne purchase for a regular customer', () => {
     expect(await screen.findByText(/지금은 이 결제 수단을 사용할 수 없습니다/)).toBeTruthy();
     expect(sessionStorage.length).toBe(0);
     expect(screen.getByRole('button', { name: 'confirm_payment' })).toBeTruthy();
+  });
+
+  it('shows completion and the refreshed wallet after an owned status check, without a click or another confirmation', async () => {
+    flags(true, true);
+    let granted = false;
+    const calls = server({
+      status: () => granted ? json({ state: 'GRANTED', orderId: ORDER }) : json({ state: 'UNAVAILABLE', orderId: ORDER }, 503),
+      wallet: () => json({ success: true, wallet: { star: granted ? '200' : '100', bonus: granted ? '14' : '7', cotton: '0' } }),
+    });
+    const buy = await renderPresenter(true, true);
+    await waitFor(() => expect(screen.getByLabelText('wallet balance').textContent).toBe('100/7'));
+    fireEvent.click(buy);
+    fireEvent.click(await screen.findByRole('checkbox'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'confirm_payment' })); });
+    (window as any).PortOne.requestPayment.mockResolvedValue({ paymentId: PAYMENT, txId: 'tx-hosted', paymentToken: 'private-token' });
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '결제창 열기' })); });
+    expect(screen.getByText('label_payment_pending')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText('label_payment_pending')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    granted = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText('payment_success')).toBeTruthy();
+    expect(screen.getByLabelText('wallet balance').textContent).toBe('200/14');
+    expect(sessionStorage.length).toBe(0);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(calls.filter(call => call.url.includes('/portone/hosted/')).map(call => [call.url.split('/').at(-1), call.method]))
+      .toEqual([['checkout', 'POST'], ['confirm', 'POST'], ['status', 'GET'], ['status', 'GET']]);
+  });
+
+  it('stops automatic checks when the waiting dialog is dismissed', async () => {
+    flags(true, true);
+    let submitted = false;
+    const calls = server({ lookup: () => json({ state: submitted ? 'PENDING' : 'NOT_SUBMITTED', orderId: ORDER }) });
+    window.history.replaceState(null, '', `/ko/star-candy?portone_order=${ORDER}`);
+    await renderPresenter();
+    await screen.findByRole('button', { name: '같은 주문으로 결제창 다시 열기' });
+    vi.useFakeTimers();
+    submitted = true;
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'label_payment_status' })); });
+    expect(screen.getByText('label_payment_pending')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(calls.filter(call => call.url.endsWith('/status'))).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'dismiss-dialog' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(calls.filter(call => call.url.endsWith('/status'))).toHaveLength(1);
+  });
+
+  it('keeps checking more slowly when payment takes longer than two minutes', async () => {
+    flags(true, true);
+    let submitted = false;
+    let granted = false;
+    const calls = server({
+      lookup: () => json({ state: submitted ? 'PENDING' : 'NOT_SUBMITTED', orderId: ORDER }),
+      status: () => json({ state: granted ? 'GRANTED' : 'PENDING', orderId: ORDER }),
+    });
+    window.history.replaceState(null, '', `/ko/star-candy?portone_order=${ORDER}`);
+    await renderPresenter();
+    await screen.findByRole('button', { name: '같은 주문으로 결제창 다시 열기' });
+    vi.useFakeTimers();
+    submitted = true;
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'label_payment_status' })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByText('label_payment_pending')).toBeTruthy();
+    const checks = calls.filter(call => call.url.endsWith('/status')).length;
+
+    granted = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(calls.filter(call => call.url.endsWith('/status'))).toHaveLength(checks);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.getByText('payment_success')).toBeTruthy();
   });
   it('shows the same recoverable message when hosted checkout is not open yet, and keeps the order to retry', async () => {
     flags(true, true); server({ checkout: () => json({ state: 'UNAVAILABLE', orderId: ORDER }, 503) });

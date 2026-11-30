@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSWRConfig } from 'swr';
 import { Dialog } from '@/components/ui/Dialog';
+import { WALLET_SUMMARY_KEY } from '@/hooks/useWalletSummary';
 import { portOneService } from '@/lib/payment/portone';
 import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUnavailable, lookupHosted, readHostedCheckout,
   readHostedCheckoutForOrder, readHostedQuote, readHostedResponse, readHostedStatus, restoreHostedAttempt, saveHostedAttempt,
@@ -9,6 +11,14 @@ import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUna
 
 type Props = { userId: string; productId: string | null; resumeOrderId: string | null; canLaunch: boolean; language: string;
   t: (key: string) => string; onClose: () => void; productName?: (productId: string) => string | null };
+
+const STATUS_INTERVAL_MS = 5_000;
+const STATUS_FAST_WINDOW_MS = 120_000;
+const STATUS_SLOW_INTERVAL_MS = 30_000;
+
+function waitingForStatus(state: HostedState | null) {
+  return state === 'PENDING' || state === 'AWAITING_DEPOSIT' || state === 'REFUND_PENDING';
+}
 
 const LABELS: Partial<Record<HostedState, [string, string]>> = {
   AWAITING_DEPOSIT: ['가상계좌 입금을 기다리고 있습니다. 입금이 확인되면 별사탕이 지급됩니다.',
@@ -41,6 +51,7 @@ function mobileBrowser() {
  * The server binds order, environment, channel and price; this dialog never sees credentials or decides payment results.
  */
 export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLaunch, language, t, onClose, productName }: Props) {
+  const { mutate } = useSWRConfig();
   const storageKey = 'picnic.portone-hosted.v1:' + userId;
   const policy = process.env.NEXT_PUBLIC_WEB_PORTONE_POLICY_VERSION;
   const ko = language === 'ko';
@@ -58,6 +69,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   const [buyerNeeded, setBuyerNeeded] = useState(false);
   const [buyer, setBuyer] = useState({ fullName: '', email: '', phoneNumber: '' });
   const inFlight = useRef(false);
+  const actionRevision = useRef(0);
   const mounted = useRef(false);
   // On a return the owned order decides. A saved attempt counts only when it is that same order; an unrelated saved
   // attempt is never shown, used, launched or erased here.
@@ -67,6 +79,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   const sameProduct = !productId || !attempt || attempt.input.productId === productId.toUpperCase();
   const granted = outcome === 'GRANTED';
   const pending = outcome === 'PENDING';
+  const waiting = waitingForStatus(outcome);
   // Launch only while nothing is recorded for this order. Any recorded outcome is reported, never relaunched.
   const canPay = Boolean(canLaunch && quote && productId && sameProduct && (outcome === null || outcome === 'NOT_SUBMITTED' || outcome === 'UNAVAILABLE')
     && Date.parse(quote.expiresAt) > Date.now() && attempt?.input.acceptedPolicyVersion === policy);
@@ -79,28 +92,67 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
 
   function save(next: HostedAttempt) { saveHostedAttempt(sessionStorage, storageKey, next); setAttempt(next); }
   // Clears only this order's saved attempt. Storage failures are ignored: the server status stays authoritative.
-  function clear() {
+  const clear = useCallback(() => {
     if (related) {
       try { sessionStorage.removeItem(storageKey); } catch { /* Unavailable storage holds nothing to clear. */ }
       setAttempt(null);
     }
     setConsent(false);
-  }
+  }, [related, storageKey]);
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
+    actionRevision.current += 1;
     inFlight.current = true; setBusy(true); setFailed(false); setUnavailable(false);
     try { await action(); }
     catch (error) { if (mounted.current) { if (error instanceof HostedUnavailable) setUnavailable(true); else setFailed(true); } }
     finally { inFlight.current = false; if (mounted.current) setBusy(false); }
   }
 
-  function settle(state: HostedState) {
+  const settle = useCallback((state: HostedState) => {
     if (!mounted.current) return;
     setOutcome(state);
     // An ended attempt is done; the customer can start a new purchase. Deposit waits and refunds keep the order to recheck.
     if (state === 'GRANTED' || state === 'CANCELLED' || state === 'REFUNDED' || state === 'FAILED' || state === 'EXPIRED') clear();
-  }
+    if (state === 'GRANTED' || state === 'REFUNDED') void mutate(WALLET_SUMMARY_KEY).catch(() => undefined);
+  }, [clear, mutate]);
+
+  useEffect(() => {
+    if (!orderId || !waiting) return;
+
+    const pendingOrderId = orderId;
+    const fastUntil = Date.now() + STATUS_FAST_WINDOW_MS;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+
+    function schedule() {
+      const delay = Date.now() < fastUntil ? STATUS_INTERVAL_MS : STATUS_SLOW_INTERVAL_MS;
+      if (active) timer = setTimeout(checkStatus, delay);
+    }
+
+    async function checkStatus() {
+      if (!active) return;
+
+      if (!inFlight.current) {
+        const revision = actionRevision.current;
+        try {
+          // The GET reads the stored order. It does not run provider recovery or submit a payment.
+          const state = await readHostedStatus(pendingOrderId);
+          if (!active) return;
+          if (revision === actionRevision.current && state !== 'UNAVAILABLE' && state !== 'NOT_SUBMITTED') {
+            setFailed(false);
+            setUnavailable(false);
+            settle(state);
+            if (!waitingForStatus(state)) return;
+          }
+        } catch { /* Keep the last known status during a transient read failure. */ }
+      }
+      schedule();
+    }
+
+    schedule();
+    return () => { active = false; clearTimeout(timer); };
+  }, [orderId, waiting, settle]);
 
   // Lookup-only recovery: after reload, app switch or a mobile return, the server re-reads the provider if intent exists.
   async function refresh() {
