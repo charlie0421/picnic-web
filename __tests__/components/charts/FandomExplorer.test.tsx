@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import FandomExplorer from '@/components/charts/FandomExplorer';
+import { sampleFandom } from '@/lib/charts/fandom-preview';
+import { fandomParams } from '@/lib/charts/fandom';
 import en from '@/public/locales/en.json';
 
 let search = new URLSearchParams();
@@ -100,5 +102,16 @@ it.each(bases)('keeps the activity history out of the public report only ($local
     expect(screen.getByRole('heading', { name: copy.kpop_fandom.marketValue })).toBeInTheDocument();
     // The country option and the market row.
     expect(screen.getAllByText(new Intl.DisplayNames([locale], { type: 'region' }).of('KR')!)).toHaveLength(2);
+    search = new URLSearchParams();
+});
+
+it('shows the investor preview without the activity history, like the public page', async () => {
+    search = new URLSearchParams({ id: '65', entity: 'group', country: 'ALL', days: '30', mode: 'member_rollup' });
+    const report = sampleFandom(fandomParams(search)!);
+    expect(report).toMatchObject({ status: 'ready' });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(report, { headers: { 'X-Picnic-Data': 'synthetic' } })));
+    render(<FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={true} />);
+    await screen.findByRole('heading', { name: en.kpop_fandom.marketValue });
+    expect(screen.queryByRole('heading', { name: en.kpop_fandom.history })).toBeNull();
     search = new URLSearchParams();
 });

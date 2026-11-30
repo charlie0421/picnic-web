@@ -235,9 +235,9 @@ export function sampleFandom(req: FandomRequest) {
             as_of: new Date(end).toISOString(),
             country_basis: 'profile_at_publication',
             report_period: { start: iso(end - days * day), end: iso(end) },
-            series_basis: linked ? 'completed_week' : 'utc_daily',
+            series_basis: linked ? 'completed_week' : 'published_window',
             metrics,
-            series: linked ? [] : m.points.map((x) => ({ date: x.date, voters: n(x.voters), votes: n(x.votes) })),
+            series: [],
             markets: linked
                 ? []
                 : m.rows.map((r) => ({
