@@ -96,6 +96,16 @@ describe('createSupabaseServerClient session cookies', () => {
     expect(server.refreshed).toEqual([]);
   });
 
+  it('two unreadable quoted copies give no session, not the last one', async () => {
+    const browser = new Browser();
+    request(browser);
+    requestHeaders.set('cookie', `${STORAGE_KEY}="${encoded(session('a', nowSeconds() - 60))}"; ${STORAGE_KEY}="${encoded(session('b', nowSeconds() - 600))}"`);
+    store = MutableRequestCookiesAdapter.wrap(new RequestCookies(requestHeaders));
+    const { data } = await (await createSupabaseServerClient()).auth.getSession();
+    expect(data.session).toBeNull();
+    expect(server.refreshed).toEqual([]);
+  });
+
   it('does not bring back a session that this request removed', async () => {
     const browser = new Browser();
     browser.put(session('old', nowSeconds() + 3600, { padding: 4000 }), 'host');

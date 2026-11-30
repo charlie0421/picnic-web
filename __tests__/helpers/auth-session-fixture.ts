@@ -24,11 +24,13 @@ export type FixtureSession = {
   user: Record<string, unknown>;
 };
 
-export function session(refreshToken: string, expiresAt: number, options: { padding?: number; userId?: string } = {}): FixtureSession {
+export function session(refreshToken: string, expiresAt: number, options: { padding?: number; userId?: string; name?: string; claims?: number } = {}): FixtureSession {
   const id = options.userId ?? USER_ID;
+  const metadata = { name: options.name ?? 'user' };
   const jwt = [
     base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' })),
-    base64url(JSON.stringify({ sub: id, exp: expiresAt, role: 'authenticated', aud: 'authenticated' })),
+    // claims 는 access token 을 길게 만들어 자격 정보가 여러 조각에 걸치게 한다.
+    base64url(JSON.stringify({ sub: id, exp: expiresAt, role: 'authenticated', aud: 'authenticated', user_metadata: metadata, claims: 'c'.repeat(options.claims ?? 0) })),
     base64url('signature'),
   ].join('.');
   return {
@@ -38,7 +40,7 @@ export function session(refreshToken: string, expiresAt: number, options: { padd
     expires_in: 3600,
     expires_at: expiresAt,
     // padding 은 세션을 3180자보다 길게 만들어 조각 쿠키(.0, .1, …)로 나뉘게 한다.
-    user: { id, aud: 'authenticated', role: 'authenticated', email: 'user@example.test', padding: 'x'.repeat(options.padding ?? 0) },
+    user: { id, aud: 'authenticated', role: 'authenticated', email: 'user@example.test', padding: 'x'.repeat(options.padding ?? 0), user_metadata: metadata },
   };
 }
 

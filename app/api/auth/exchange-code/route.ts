@@ -42,6 +42,7 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
     );
 
     const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    sessionCookies.keepVerifiers();
 
     if (error) {
       // SECURITY: never echo Supabase auth error details to clients —

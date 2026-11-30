@@ -6,6 +6,7 @@ import {
   resolveSessionCookies,
   sharedCookieDomain,
 } from '@/lib/supabase/session-cookies';
+import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import { cookiePairs, encoded, nowSeconds, session, STORAGE_KEY, VERIFIER_KEY, type FixtureSession } from '../../helpers/auth-session-fixture';
 
 const header = (...sets: (FixtureSession | [string, string])[]) =>
@@ -97,11 +98,80 @@ describe('resolveSessionCookies', () => {
     expect(picked(header(older, [STORAGE_KEY, 'base64-bm90IGpzb24']))).toBe('older');
   });
 
-  it('reads percent-encoded and quoted values', () => {
+  it('splits the header like Next, so that both see the same cookies', () => {
+    const text = `a=1; b="q"; ${STORAGE_KEY}="${encoded(newer)}"; bad=%E0%A4%A; c = 2;d=3; e=a=b; f=`;
+    const next = new RequestCookies(new Headers({ cookie: text })).getAll().map(({ name, value }) => [name, value]);
+    expect(parseCookiePairs(text).map(({ name, value }) => [name, value])).toEqual(next);
+  });
+
+  it('uses none of several unreadable copies, and leaves a single one alone', () => {
+    const quoted = resolve(header([STORAGE_KEY, `"${encoded(newer)}"`], [STORAGE_KEY, `"${encoded(older)}"`]));
+    expect([quoted.values.size, quoted.stale, quoted.repairable]).toEqual([0, true, []]);
+    expect(resolve(header([STORAGE_KEY, `"${encoded(newer)}"`])).values.size).toBe(1);
+  });
+
+  it('takes a newer first chunk whose unchanged rest exists only in the older copy', () => {
+    const [oldHead, tail] = cookiePairs(session('gen-1', now + 100, { padding: 4000 }));
+    const [newHead, sameTail] = cookiePairs(session('gen-2', now + 3000, { padding: 4000 }));
+    expect(sameTail).toEqual(tail);
+    for (const order of [[oldHead, tail, newHead], [newHead, oldHead, tail]]) {
+      expect(picked(header(...order))).toBe('gen-2');
+      expect(resolve(header(...order)).repairable).toEqual([STORAGE_KEY]);
+    }
+  });
+
+  it('never joins chunks when the credentials themselves are spread over several', () => {
+    const long = { padding: 4000, claims: 4000 };
+    const a = cookiePairs(session('a', now + 100, long));
+    const b = cookiePairs(session('b', now + 3000, long));
+    for (const order of [[...a, ...b], [...b, ...a], [a[0], b[0], b[1], a[1], a[2], b[2], ...a.slice(3), ...b.slice(3)]]) {
+      const result = resolve(header(...order));
+      expect([result.values.size, result.stale, result.repairable]).toEqual([0, true, []]);
+    }
+    expect(picked(header(...b))).toBe('b');
+  });
+
+  it('the credentials may end exactly at the end of the first chunk, not after it', () => {
+    let safe = 0;
+    for (let claims = 1300; claims < 1800; claims += 7) {
+      const a = session('refresh-a', now + 100, { padding: 4000, claims });
+      const b = session('refresh-b', now + 3000, { padding: 4000, claims });
+      const result = resolve(header(a, b));
+      const token = picked(header(a, b));
+      expect([null, 'refresh-b']).toContain(token);
+      if (token) safe += 1;
+      expect(result.repairable.length).toBe(token ? 1 : 0);
+    }
+    expect(safe).toBeGreaterThan(0);
+    expect(safe).toBeLessThan(72);
+  });
+
+  it.each([['in order', false], ['crossed', true]])('keeps the account of the token together with it, chunks %s', (_label, crossed) => {
+    const a = cookiePairs(session('account-a', now + 100, { padding: 4000, name: 'Account A', userId: '00000000-0000-0000-0000-00000000000a' }));
+    const b = cookiePairs(session('account-b', now + 3000, { padding: 4000, name: 'Account B', userId: '00000000-0000-0000-0000-00000000000b' }));
+    const values = resolve(header(...(crossed ? [a[0], b[0], b[1], a[1]] : [a[0], a[1], b[0], b[1]]))).values;
+    expect(b.every(([name, value]) => values.get(name) === value)).toBe(true);
+  });
+
+  it('keeps a session whose user was edited after the token was issued', () => {
+    const edited = session('edited', now + 3000, { padding: 4000 });
+    edited.user = { ...edited.user, user_metadata: { name: 'changed later' } };
+    expect(picked(header(edited))).toBe('edited');
+    expect(picked(header(longOlder, edited))).toBe('edited');
+  });
+
+  it('does not guess between two tokens of the same second, and does not mind two copies of one token', () => {
+    const tied = resolve(header(session('one', now + 100), session('two', now + 100)));
+    expect([tied.stale, tied.repairable, tied.values.size]).toEqual([true, [], 1]);
+    const same = resolve(header(session('one', now + 100), session('one', now + 100)));
+    expect(same.repairable).toEqual([STORAGE_KEY]);
+    const third = resolve(header(session('one', now + 100), session('two', now + 100), session('three', now + 200)));
+    expect([third.repairable, third.values.get(STORAGE_KEY)]).toEqual([[STORAGE_KEY], encoded(session('three', now + 200))]);
+  });
+
+  it('reads percent-encoded values', () => {
     const plain = (value: FixtureSession) => encodeURIComponent(JSON.stringify(value));
     expect(resolve(header([STORAGE_KEY, plain(newer)], [STORAGE_KEY, plain(older)])).values.get(STORAGE_KEY)).toBe(JSON.stringify(newer));
-    const quoted = resolve(header([STORAGE_KEY, `"${encoded(newer)}"`], [STORAGE_KEY, `"${encoded(older)}"`]));
-    expect(quoted.values.get(STORAGE_KEY)).toBe(encoded(newer));
   });
 
   it('resolves each project on its own', () => {
@@ -117,6 +187,7 @@ describe('resolveSessionCookies', () => {
     const damaged = resolve(header([STORAGE_KEY, 'damaged']));
     expect(damaged.stale).toBe(false);
     expect(damaged.values.get(STORAGE_KEY)).toBe('damaged');
+    expect(damaged.repairable).toEqual([]);
   });
 
   it('does not treat the verifier or other cookies as a session', () => {

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserClient } from '@supabase/ssr';
 import { createBrowserSessionCookies } from '@/lib/supabase/browser-session-cookies';
+import { parseCookiePairs, resolveSessionCookies } from '@/lib/supabase/session-cookies';
 import { AuthServer, cookiePairs, encoded, nowSeconds, session, STORAGE_KEY, SUPABASE_URL, VERIFIER_KEY, type FixtureSession } from '../../helpers/auth-session-fixture';
 
 const put = (value: FixtureSession, scope: 'host' | 'shared') => {
@@ -17,13 +18,17 @@ const hostOnlyAfterDroppingShared = () => {
 };
 
 let server: AuthServer;
-const client = () =>
-  createBrowserClient(SUPABASE_URL, 'anon-key', {
+const client = () => {
+  const { getAll, setAll, guardFlows } = createBrowserSessionCookies(document, window.location);
+  const supabase = createBrowserClient(SUPABASE_URL, 'anon-key', {
     isSingleton: false,
     auth: { flowType: 'pkce', detectSessionInUrl: false, autoRefreshToken: false, persistSession: true },
     global: { fetch: server.fetch as typeof fetch },
-    cookies: createBrowserSessionCookies(document, window.location),
+    cookies: { getAll, setAll },
   });
+  guardFlows(supabase.auth);
+  return supabase;
+};
 
 const clear = () => {
   for (const name of new Set(document.cookie.split('; ').map((pair) => pair.split('=')[0]))) {
@@ -95,7 +100,7 @@ describe('browser session cookies', () => {
   it.each([
     ['old shared, new host', 'shared', 'host'], ['new shared, old host', 'host', 'shared'],
   ] as const)('never mixes two copies whose chunks were created in different orders: %s', (_label, staleScope, currentScope) => {
-    const mark = (name: string, expiry: number) => { const value = session(name, expiry, { padding: 4000 }); value.user = { ...value.user, name, padding: name[0].repeat(4000) }; return value; };
+    const mark = (name: string, expiry: number) => session(name, expiry, { padding: 4000, name, userId: `00000000-0000-0000-0000-00000000000${name.length % 10}` });
     const stale = mark('stale', nowSeconds() - 600);
     const current = mark('current', nowSeconds() + 3600);
     const set = ([name, text]: [string, string], scope: string) => { document.cookie = `${name}=${text}; Path=/; Max-Age=1000${scope === 'shared' ? '; Domain=.picnic.fan' : ''}`; };
@@ -107,15 +112,69 @@ describe('browser session cookies', () => {
     expect(JSON.parse(Buffer.from(text.slice(7), 'base64url').toString('utf8'))).toEqual(current);
   });
 
-  it('prefers the host-only copy when both were issued in the same second', () => {
+  it('leaves two different tokens of the same second alone', () => {
     const expiry = nowSeconds() + 3600;
-    for (const order of [['host', 'shared'], ['shared', 'host']] as const) {
-      clear();
-      for (const scope of order) put(session(`${scope}-copy`, expiry), scope);
-      createBrowserSessionCookies(document, window.location);
-      expect(document.cookie).toContain(encoded(session('host-copy', expiry)));
-      expect(stored(STORAGE_KEY)).toHaveLength(1);
+    put(session('host-copy', expiry), 'host');
+    put(session('shared-copy', expiry), 'shared');
+    const before = document.cookie;
+    createBrowserSessionCookies(document, window.location);
+    expect(document.cookie).toBe(before);
+  });
+
+  it('keeps a newer first chunk of the shared scope whose unchanged rest is only host-only', () => {
+    const current = session('gen-2', nowSeconds() + 3600, { padding: 4000 });
+    put(session('gen-1', nowSeconds() - 60, { padding: 4000 }), 'host');
+    const [head] = cookiePairs(current);
+    document.cookie = `${head[0]}=${head[1]}; Path=/; Max-Age=1000; Domain=.picnic.fan`;
+    createBrowserSessionCookies(document, window.location);
+    expect(hostOnlyAfterDroppingShared()).toEqual(cookiePairs(current).map(([name]) => name));
+    expect(document.cookie).toBe(cookiePairs(current).map(([name, value]) => `${name}=${value}`).join('; '));
+  });
+
+  for (const [staleScope, currentScope] of [['host', 'shared'], ['shared', 'host']] as const) {
+    it(`the current session is readable after every single write of the cleanup (current is ${currentScope})`, () => {
+      put(session('stale', nowSeconds() - 600, { padding: 7000 }), staleScope);
+      put(session('current', nowSeconds() + 3600, { padding: 4000 }), currentScope);
+      const seen: unknown[] = [];
+      const readable = () => {
+        const { values } = resolveSessionCookies(parseCookiePairs(document.cookie));
+        const text = Array.from({ length: values.size }, (_, i) => values.get(`${STORAGE_KEY}.${i}`)).join('');
+        seen.push(JSON.parse(Buffer.from(text.slice(7), 'base64url').toString('utf8')).refresh_token);
+      };
+      const doc = { get cookie() { return document.cookie; }, set cookie(line: string) { document.cookie = line; readable(); } } as Document;
+      createBrowserSessionCookies(doc, window.location);
+      expect(seen.length).toBeGreaterThan(3);
+      expect(new Set(seen)).toEqual(new Set(['current']));
+    });
+  }
+
+  it('cleans one project without touching another', () => {
+    put(session('stale', nowSeconds() - 600), 'shared');
+    put(session('current', nowSeconds() + 3600), 'host');
+    document.cookie = `sb-other-auth-token=${encoded(session('other', nowSeconds() - 900))}; Path=/; Max-Age=1000; Domain=.picnic.fan`;
+    createBrowserSessionCookies(document, window.location);
+    expect(stored('sb-other-auth-token')).toHaveLength(1);
+    expect(stored(STORAGE_KEY)).toHaveLength(1);
+  });
+
+  it('cleans two projects at once', () => {
+    for (const name of [STORAGE_KEY, 'sb-other-auth-token']) {
+      document.cookie = `${name}=${encoded(session('stale', nowSeconds() - 600))}; Path=/; Max-Age=1000; Domain=.picnic.fan`;
+      document.cookie = `${name}=${encoded(session('current', nowSeconds() + 3600))}; Path=/; Max-Age=1000`;
     }
+    createBrowserSessionCookies(document, window.location);
+    expect(stored('sb-other-auth-token')).toHaveLength(1);
+    expect(stored(STORAGE_KEY)).toHaveLength(1);
+  });
+
+  it('gives up for this time when something changes while it reads', () => {
+    put(session('stale', nowSeconds() - 600), 'shared');
+    put(session('current', nowSeconds() + 3600), 'host');
+    let reads = 0;
+    const written: string[] = [];
+    const doc = { get cookie() { reads += 1; return reads === 1 ? document.cookie : `${document.cookie}; changed=1`; }, set cookie(line: string) { written.push(line); } } as Document;
+    createBrowserSessionCookies(doc, window.location);
+    expect(written).toEqual([]);
   });
 
   it('a tab that drops a revoked session keeps the verifier of a login in another tab', async () => {
@@ -125,6 +184,32 @@ describe('browser session cookies', () => {
     await client().auth.getSession();
     expect(server.refreshed).toEqual(['revoked']);
     expect(names()).toEqual([VERIFIER_KEY]);
+  });
+
+  it('a tab without a session keeps the verifier too, however long it slept', async () => {
+    document.cookie = `${VERIFIER_KEY}=${encoded('login-in-progress')}; Path=/; Max-Age=100000`;
+    document.cookie = `${STORAGE_KEY}-flow-abcdefgh12-code-verifier=${encoded('slot')}; Path=/; Max-Age=100000`;
+    const supabase = client();
+    await supabase.auth.signOut({ scope: 'local' });
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 3600_000);
+    await supabase.auth.signOut({ scope: 'local' });
+    vi.useRealTimers();
+    expect(names()).toEqual([VERIFIER_KEY, `${STORAGE_KEY}-flow-abcdefgh12-code-verifier`].sort());
+  });
+
+  it('many login starts do not pile up verifiers', async () => {
+    const supabase = client();
+    for (let i = 0; i < 12; i += 1) await supabase.auth.signInWithOAuth({ provider: 'google', options: { skipBrowserRedirect: true, redirectTo: 'https://www.picnic.fan/auth/callback/google' } });
+    expect(names().length).toBeLessThanOrEqual(8);
+  });
+
+  it('the guard keeps the results and the errors of the methods', async () => {
+    const { guardFlows } = createBrowserSessionCookies(document, window.location);
+    const auth = { exchangeCodeForSession: async (code: string) => `got ${code}`, signInWithOAuth: async () => { throw new Error('no'); } };
+    guardFlows(auth);
+    expect(await auth.exchangeCodeForSession('x')).toBe('got x');
+    await expect(auth.signInWithOAuth()).rejects.toThrow('no');
   });
 
   it('the code exchange removes its verifier', async () => {
@@ -140,8 +225,10 @@ describe('browser session cookies', () => {
     const written: string[] = [];
     const doc = { get cookie() { return document.cookie; }, set cookie(line: string) { written.push(line); document.cookie = line; } } as Document;
     createBrowserSessionCookies(doc, window.location);
-    const expiry = `${STORAGE_KEY}=; Path=/; Domain=.picnic.fan; Max-Age=0; SameSite=Lax`;
-    expect(written).toEqual([expiry, expect.stringMatching(new RegExp(`^${STORAGE_KEY}=base64-.*; Max-Age=34560000; Secure; SameSite=Lax$`)), expiry]);
+    expect(written).toEqual([
+      expect.stringMatching(new RegExp(`^${STORAGE_KEY}=base64-.*; Max-Age=34560000; Secure; SameSite=Lax$`)),
+      `${STORAGE_KEY}=; Path=/; Domain=.picnic.fan; Max-Age=0; SameSite=Lax`,
+    ]);
   });
 
   it('signs out at both scopes', async () => {
@@ -159,7 +246,7 @@ describe('browser session cookies', () => {
     expect(hostOnlyAfterDroppingShared()).toContain(VERIFIER_KEY);
   });
 
-  it('keeps what it can when neither copy is readable alone', () => {
+  it('joins a session whose chunks are spread over both scopes', () => {
     const [first, second] = cookiePairs(session('split', nowSeconds() + 3600, { padding: 4000 }));
     document.cookie = `${STORAGE_KEY}=base64-damaged; Path=/; Max-Age=1000`;
     document.cookie = `${first[0]}=${first[1]}; Path=/; Max-Age=1000`;
@@ -182,15 +269,6 @@ describe('browser session cookies', () => {
     createBrowserSessionCookies(document, window.location);
     expect(names()).toEqual([STORAGE_KEY]);
     expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
-  });
-
-  it('does not rewrite its own copy when only the other scope was stale', () => {
-    put(session('stale', nowSeconds() - 600), 'shared');
-    put(session('current', nowSeconds() + 3600), 'host');
-    const written: string[] = [];
-    const doc = { get cookie() { return document.cookie; }, set cookie(line: string) { written.push(line); document.cookie = line; } } as Document;
-    createBrowserSessionCookies(doc, window.location);
-    expect(written).toEqual([`${STORAGE_KEY}=; Path=/; Domain=.picnic.fan; Max-Age=0; SameSite=Lax`]);
   });
 
   it('touches nothing on another host', () => {

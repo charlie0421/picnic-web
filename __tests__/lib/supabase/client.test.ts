@@ -128,6 +128,21 @@ describe('lib/supabase/client', () => {
       expect(document.cookie).not.toContain('sb-test-auth-token');
     });
 
+    it('lets a verifier be removed only while a login starts or ends', async () => {
+      const cleanup = () => { document.cookie = 'sb-test-auth-token-code-verifier=v; Path=/'; };
+      const mock = createMockClient() as ReturnType<typeof createMockClient> & { auth: Record<string, unknown> };
+      let cookies: { setAll(list: unknown[]): void };
+      const removal = [{ name: 'sb-test-auth-token-code-verifier', value: '', options: { path: '/', maxAge: 0 } }];
+      mock.auth.exchangeCodeForSession = async () => { cookies.setAll(removal); return document.cookie; };
+      mockCreateBrowserClient.mockReturnValue(mock);
+      const client = createBrowserSupabaseClient();
+      cookies = mockCreateBrowserClient.mock.calls[0][2].cookies;
+      cleanup();
+      cookies.setAll(removal);
+      expect(document.cookie).toContain('code-verifier');
+      expect(await client.auth.exchangeCodeForSession('code')).not.toContain('code-verifier');
+    });
+
     it('should return existing client (singleton pattern)', () => {
       const client1 = createBrowserSupabaseClient();
       const client2 = createBrowserSupabaseClient();

@@ -119,6 +119,34 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(browser.header()).toBe(before);
   });
 
+  it.each([['www.picnic.fan:443', 'https://www.picnic.fan/ko/vote'], ['WWW.PICNIC.FAN', 'https://www.picnic.fan/ko/vote']])('a login on %s keeps its deep link', async (host, location) => {
+    const browser = new Browser();
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    requestHeaders = new Headers({ host, cookie: browser.header() });
+    const response = await GET(new Request(`${SITE}/api/auth/callback?code=oauth-code&next=%2Fko%2Fvote`, { headers: requestHeaders }));
+    expect(response.headers.get('location')).toBe(location);
+  });
+
+  it('a preview on vercel.app keeps Secure', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://picnic-web-git-x.vercel.app');
+    const browser = new Browser('https://picnic-web-git-x.vercel.app');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser);
+    expect(browser.hostSession()?.refresh_token).toBe('login-1');
+    expect(response.headers.getSetCookie().find((line) => line.startsWith(`${STORAGE_KEY}=base64-`))).toMatch(/; Secure/i);
+  });
+
+  it('a withdrawn login keeps the verifier of a login in another tab', async () => {
+    server.withdrawn = true;
+    const browser = new Browser();
+    const slot = `${STORAGE_KEY}-flow-otherflow1-code-verifier`;
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    browser.putCookie(slot, encoded('other'), 'host');
+    browser.putCookie(`${STORAGE_KEY}-flows-code-verifier`, encoded(['otherflow1']), 'host');
+    await signIn(browser);
+    expect(browser.scopes()).toEqual([`${slot}@host`, `${STORAGE_KEY}-flows-code-verifier@host`].sort());
+  });
+
   it('a login on another picnic.fan host returns to that host, where its session is', async () => {
     const browser = new Browser('https://preview.picnic.fan');
     browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');

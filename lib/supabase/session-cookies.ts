@@ -27,7 +27,7 @@ const VERIFIER_NAME = /^sb-.+-auth-token-(?:.*-)?code-verifier(?:\.\d+)?$/;
 /** 요청마다 하는 일의 상한. 브라우저는 사본을 둘까지만 만든다. 더 구체적인 경로의 쿠키가 앞에 오므로 뒤의 것을 본다. */
 const MAX_COPIES = 4;
 const MAX_CHUNKS = 12;
-const MAX_MIXED = 64;
+const MAX_TAILS = 64;
 /** @supabase/ssr 의 기본 쿠키 옵션 */
 const DEFAULT_OPTIONS: CookieOptions = { path: '/', sameSite: 'lax', httpOnly: false, maxAge: 400 * 24 * 60 * 60 };
 
@@ -43,8 +43,8 @@ export type SessionCookies = {
   names: Set<string>;
   /** 고르지 않은 사본이나 남은 조각이 있으면 true */
   stale: boolean;
-  /** 고른 세션의 만료 시각(초). 읽을 수 있는 세션이 없으면 -1 */
-  expiry: number;
+  /** 어느 것이 최근인지 분명하고 고르지 않은 것이 남은 세션의 이름. 브라우저가 정리해도 되는 것이다. */
+  repairable: string[];
 };
 
 export const isSessionCookie = (name: string) => SESSION_NAME.test(name);
@@ -55,80 +55,132 @@ export function sharedCookieDomain(host: string | null | undefined): string | nu
   return /^(?:[a-z0-9-]+\.)*picnic\.fan(?::\d+)?$/.test((host ?? '').toLowerCase()) ? SHARED_COOKIE_DOMAIN : null;
 }
 
+/** Next `RequestCookies` 와 같은 규칙으로 나눈다. 다만 같은 이름을 합치지 않는다. */
 export function parseCookiePairs(header: string | null | undefined): CookiePair[] {
   const pairs: CookiePair[] = [];
-  for (const part of (header ?? '').split(';')) {
-    const raw = part.trim();
+  for (const raw of (header ?? '').split(/; */)) {
     const at = raw.indexOf('=');
     if (at < 1) continue;
-    let value = raw.slice(at + 1);
-    if (value.length > 1 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
     try {
-      value = decodeURIComponent(value);
+      pairs.push({ name: raw.slice(0, at), value: decodeURIComponent(raw.slice(at + 1)), raw });
     } catch {
-      // 깨진 % 표기는 받은 그대로 둔다
+      // 깨진 % 표기는 Next 처럼 버린다
     }
-    pairs.push({ name: raw.slice(0, at), value, raw });
   }
   return pairs;
 }
 
-/** 쿠키 값이 세션이면 만료 시각(초), 아니면 null. 값을 믿지 않으며 던지지 않는다. */
-function sessionExpiry(text: string): number | null {
+type Credentials = { expiry: number; refreshToken: string };
+type Session = Credentials & {
+  /** 사용자 정보가 access token 이 말하는 것과 같다. 다른 계정의 뒷조각이 이어졌는지 알아보는 데만 쓴다. */
+  consistent: boolean;
+};
+
+/** 쿠키 값을 글자로 푼다. 잘린 값이면 풀리는 데까지만 푼다. 값을 믿지 않으며 던지지 않는다. */
+function decodeValue(text: string): string {
+  if (!text.startsWith('base64-')) return text;
   try {
-    let json = text;
-    if (text.startsWith('base64-')) {
-      const binary = atob(text.slice(7).replace(/-/g, '+').replace(/_/g, '/'));
-      json = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
-    }
-    const session = JSON.parse(json);
+    const body = text.slice(7).replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(body.slice(0, body.length % 4 === 1 ? -1 : undefined));
+    return new TextDecoder('utf-8').decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+  } catch {
+    return '';
+  }
+}
+
+/** 온전한 세션이면 자격 정보, 아니면 null. */
+function readSession(text: string): Session | null {
+  try {
+    const session = JSON.parse(decodeValue(text));
     if (typeof session?.access_token !== 'string' || typeof session?.refresh_token !== 'string') return null;
-    return Number.isFinite(session.expires_at) ? session.expires_at : 0;
+    const claims = JSON.parse(decodeValue(`base64-${session.access_token.split('.')[1]}`));
+    return {
+      expiry: Number.isFinite(session.expires_at) ? session.expires_at : 0,
+      refreshToken: session.refresh_token,
+      consistent: claims?.sub === session.user?.id && JSON.stringify(claims?.user_metadata) === JSON.stringify(session.user?.user_metadata),
+    };
   } catch {
     return null;
   }
 }
 
 /**
+ * 첫 조각 하나에 자격 정보(access token, 만료 시각, refresh token)가 **온전히** 들어 있으면 돌려준다.
+ * GoTrue 의 응답은 이 값들이 `user` 앞에 온다. 사용자가 정하는 글자 안의 따옴표는 JSON 에서 `\"` 라 여기에 걸리지 않는다.
+ */
+function readHead(text: string): Credentials | null {
+  const head = decodeValue(text);
+  const expiry = /"expires_at":(\d+)[,}]/.exec(head);
+  const refreshToken = /"refresh_token":"([^"\\]+)"/.exec(head);
+  return /"access_token":"[^"\\]+"/.test(head) && expiry && refreshToken
+    ? { expiry: Number(expiry[1]), refreshToken: refreshToken[1] }
+    : null;
+}
+
+/**
+ * 첫 조각 뒤에 이어 온전한 세션이 되는 뒷조각을 찾는다. 같은 번째끼리 이은 것을 먼저 본다.
+ * 여럿이면 사용자 정보가 access token 과 같은 것을 고른다 — 다른 계정의 뒷조각이 이어질 수 있다.
+ */
+function completeChunks(chunks: CookiePair[][], copy: number, head: Credentials | null): { pairs: CookiePair[]; session: Session } | null {
+  let found: { pairs: CookiePair[]; session: Session } | null = null;
+  /** 더 볼 것이 없으면 true */
+  const consider = (pairs: CookiePair[]): boolean => {
+    const session = readSession(pairs.map((pair) => pair.value).join(''));
+    if (!session || (head && (session.expiry !== head.expiry || session.refreshToken !== head.refreshToken))) return false;
+    if (!found || session.consistent) found = { pairs, session };
+    return session.consistent;
+  };
+  const same: CookiePair[] = [];
+  for (const chunk of chunks) {
+    const pair = chunk.length === 1 ? chunk[0] : chunk[copy];
+    if (!pair) break;
+    same.push(pair);
+    if (consider(same.slice())) return found;
+  }
+  let budget = MAX_TAILS;
+  const walk = (pairs: CookiePair[]): boolean =>
+    (chunks[pairs.length] ?? []).some((pair) => {
+      budget -= 1;
+      return budget >= 0 && (consider([...pairs, pair]) || walk([...pairs, pair]));
+    });
+  walk([chunks[0][copy]]);
+  return found;
+}
+
+/**
  * 한 세션 이름에 대해 가능한 사본을 모두 보고 가장 최근에 발급된 것을 고른다.
  *
- * 만료 시각과 토큰은 첫 조각에 있다. 새 사본의 첫 조각과 옛 사본의 뒷조각을 이어도 읽을 수 있는 세션이 될 수 있다.
- * 브라우저는 만든 순서로 보내고 한 사본의 조각은 함께 만들어지므로, 겹친 조각에서 같은 번째는 보통 같은 사본이다.
- * 그래서 같은 번째끼리 이은 것을 먼저 쓰고, 순서가 엇갈린 경우를 위해 섞은 것도 본다. 섞은 것은 시각이 더 늦을 때만 고른다.
- * 어느 쪽이든 토큰은 가장 최근 것이다. 범위를 정확히 아는 브라우저는 섞지 않는다(`browser-session-cookies.ts`).
+ * 자격 정보는 첫 조각에 온전히 들어 있다(access token 이 2,200자보다 길지 않으면). 그래서 **첫 조각이 곧 어느 세션인지**이고,
+ * 뒷조각은 이어서 읽히기만 하면 된다. 같은 세션을 갱신하면 뒷조각이 그대로라 한 범위에만 있을 수 있기 때문이다.
+ * 자격 정보가 여러 조각에 걸쳐 있으면 사본이 겹치지 않을 때만 쓴다. 겹치면 다른 세션의 토큰이 이어질 수 있어 고르지 않는다.
+ *
+ * 만료 시각이 같은데 토큰이 다르면 어느 것이 최근인지 알 수 없다(`tied`). 나중 것을 읽되 브라우저가 지우지는 않는다.
+ * 갱신은 만료 90초 전에만 하므로 한 세션이 같은 초에 두 번 갱신되는 일은 없다. 동시에 갱신하면 GoTrue 는 같은 토큰을 준다.
  */
-function pickSession(base: string, copies: Map<string, CookiePair[]>): { pairs: CookiePair[]; expiry: number } | null {
-  let best: { pairs: CookiePair[]; expiry: number; whole: boolean } | null = null;
-  const consider = (pairs: CookiePair[], whole: boolean) => {
-    const expiry = sessionExpiry(pairs.map((pair) => pair.value).join(''));
-    // 시각이 같으면 나중 것(더 늦게 만든 쿠키)
-    if (expiry !== null && (!best || expiry > best.expiry || (expiry === best.expiry && whole))) best = { pairs, expiry, whole };
+function pickSession(base: string, copies: Map<string, CookiePair[]>): { pairs: CookiePair[]; tied: boolean } | null {
+  let best: { pairs: CookiePair[]; tied: boolean; session: Credentials } | null = null;
+  const consider = (pairs: CookiePair[], session: Credentials) => {
+    if (!best || session.expiry > best.session.expiry) best = { pairs, session, tied: false };
+    else if (session.expiry === best.session.expiry) {
+      best = { pairs, session, tied: best.tied || session.refreshToken !== best.session.refreshToken };
+    }
   };
-  (copies.get(base) ?? []).slice(-MAX_COPIES).forEach((pair) => consider([pair], true));
+  for (const pair of (copies.get(base) ?? []).slice(-MAX_COPIES)) {
+    const session = readSession(pair.value);
+    if (session) consider([pair], session);
+  }
 
   const chunks: CookiePair[][] = [];
   for (let chunk = copies.get(`${base}.0`); chunk && chunks.length < MAX_CHUNKS; chunk = copies.get(`${base}.${chunks.length}`)) {
     chunks.push(chunk.slice(-MAX_COPIES));
   }
-  for (let copy = 0; copy < Math.max(0, ...chunks.map((chunk) => chunk.length)); copy += 1) {
-    const whole: CookiePair[] = [];
-    for (const chunk of chunks) {
-      const pair = chunk.length === 1 ? chunk[0] : chunk[copy];
-      if (!pair) break;
-      whole.push(pair);
-      consider(whole.slice(), true);
-    }
-  }
-  let budget = chunks.some((chunk) => chunk.length > 1) ? MAX_MIXED : 0;
-  const walk = (index: number, head: CookiePair[]) => {
-    for (const pair of chunks[index] ?? []) {
-      if (budget <= 0) return;
-      budget -= 1;
-      consider([...head, pair], false);
-      walk(index + 1, [...head, pair]);
-    }
-  };
-  walk(0, []);
+  const single = chunks.every((chunk) => chunk.length === 1);
+  (chunks[0] ?? []).forEach((first, copy) => {
+    const head = readHead(first.value);
+    if (!head && !single) return;
+    const complete = completeChunks(chunks, copy, head);
+    if (complete) consider(complete.pairs, complete.session);
+  });
   return best;
 }
 
@@ -141,26 +193,31 @@ export function resolveSessionCookies(pairs: CookiePair[]): SessionCookies {
     copies.set(pair.name, [...(copies.get(pair.name) ?? []), pair]);
     groups.set(base, copies);
   }
-  const result: SessionCookies = { values: new Map(), kept: new Set(), names: new Set(), stale: false, expiry: -1 };
+  const result: SessionCookies = { values: new Map(), kept: new Set(), names: new Set(), stale: false, repairable: [] };
   groups.forEach((copies, base) => {
-    const picked = pickSession(base, copies);
     let total = 0;
     copies.forEach((list, name) => {
       result.names.add(name);
       total += list.length;
-      // 읽을 수 있는 사본이 없으면 손대지 않는다 — 이름마다 마지막 값(Next 의 cookies() 와 같다)
-      if (!picked) result.values.set(name, list[list.length - 1].value);
-      if (!picked) list.forEach((pair) => result.kept.add(pair));
     });
-    result.expiry = Math.max(result.expiry, picked?.expiry ?? -1);
-    for (const pair of picked?.pairs ?? []) {
+    const picked = pickSession(base, copies);
+    // 읽을 수 있는 것이 없을 때: 겹치지 않았으면 손대지 않고, 겹쳤으면 어느 것도 쓰지 않는다(이어 붙이면 다른 세션이 될 수 있다).
+    const chosen = picked?.pairs ?? (total === copies.size ? Array.from(copies.values()).flat() : []);
+    for (const pair of chosen) {
       result.values.set(pair.name, pair.value);
       result.kept.add(pair);
     }
-    if (picked && picked.pairs.length !== total) result.stale = true;
+    if (chosen.length !== total) {
+      result.stale = true;
+      if (picked && !picked.tied) result.repairable.push(base);
+    }
   });
   return result;
 }
+
+/** 세션 이름 하나의 쿠키 */
+export const sessionCookiesOf = (session: SessionCookies, base: string): CookieWrite[] =>
+  Array.from(session.values, ([name, value]) => ({ name, value })).filter(({ name }) => SESSION_NAME.exec(name)![1] === base);
 
 export function serializeCookie({ name, value, options = {} }: CookieWrite): string {
   const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.path ?? '/'}`];
@@ -255,6 +312,7 @@ export function createSessionCookieStore(
   const resolved = resolveSessionCookies(pairs);
   const session: SessionCookies = hideSession ? { ...resolved, values: new Map() } : resolved;
   const writes = new Map<string, CookieWrite>();
+  let verifiersKept = false;
   return {
     cookies: {
       getAll(): { name: string; value: string }[] {
@@ -268,9 +326,13 @@ export function createSessionCookieStore(
         return Array.from(current, ([name, value]) => ({ name, value }));
       },
       setAll(list: CookieWrite[]): void {
-        const accepted = background ? filterCookieWrites(list, { verifier: 'keep', keepSession: true }) : list;
+        const accepted = filterCookieWrites(list, { verifier: background || verifiersKept ? 'keep' : undefined, keepSession: background });
         for (const write of accepted) writes.set(write.name, write);
       },
+    },
+    /** 이 뒤로는 검증값을 건드리지 않는다. 코드 교환 뒤의 signOut 은 다른 탭에서 진행 중인 로그인의 검증값까지 지운다. */
+    keepVerifiers(): void {
+      verifiersKept = true;
     },
     /** 이 요청의 세션을 모두 지운다(받은 사본과 방금 쓴 것). */
     clearSession(): void {

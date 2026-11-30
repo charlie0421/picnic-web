@@ -38,7 +38,7 @@ function resolveInternalRedirect(path: string, origin: string): URL {
  * 그 밖의 호스트(위조된 Host, *.vercel.app)와 로컬 설정은 설정된 출처로 보낸다.
  */
 function resolveLoginOrigin(host: string | null, canonical: URL): string {
-  return host && sharedCookieDomain(host) && sharedCookieDomain(canonical.host) ? `${canonical.protocol}//${host.toLowerCase()}` : canonical.origin;
+  return host && sharedCookieDomain(host) && sharedCookieDomain(canonical.host) ? new URL(`${canonical.protocol}//${host}`).origin : canonical.origin;
 }
 
 function extractLangFromPath(path: string | null | undefined): string | null {
@@ -84,7 +84,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
       host.startsWith('127.') ||
       host.endsWith('.local');
     const secure = canonicalUrl.protocol === 'https:' && !isLocal;
-    const cookieDefaults = { path: '/', sameSite: 'lax' as const };
+    const cookieDefaults = { path: '/', sameSite: 'lax' as const, ...(secure ? { secure: true } : {}) };
 
     // Always redirect to the configured canonical origin when available.
     const redirectResponse = NextResponse.redirect(nextUrl);
@@ -98,6 +98,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
     );
 
     const { data: exchangeData, error } = await supabase.auth.exchangeCodeForSession(code);
+    sessionCookies.keepVerifiers();
     if (!error) {
       // 탈퇴(soft delete) 처리된 계정은 로그인 차단
       // 신규 가입의 경우 user_profiles row가 아직 생성되지 않았을 수 있으며,

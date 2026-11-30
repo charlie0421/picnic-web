@@ -56,6 +56,16 @@ describe('POST /api/auth/exchange-code session cookie scope', () => {
     expect(browser.scopes(/auth-token(\.\d+)?$/)).toEqual([]);
   });
 
+  it('a withdrawn login keeps the verifier of a login in another tab', async () => {
+    server.withdrawn = true;
+    const browser = twoOldCopies();
+    const slot = `${STORAGE_KEY}-flow-otherflow1-code-verifier`;
+    browser.putCookie(slot, encoded('other'), 'host');
+    browser.putCookie(`${STORAGE_KEY}-flows-code-verifier`, encoded(['otherflow1']), 'host');
+    await exchange(browser);
+    expect(browser.scopes(/verifier/)).toEqual([`${slot}@host`, `${STORAGE_KEY}-flows-code-verifier@host`].sort());
+  });
+
   it('a failed exchange writes no cookie', async () => {
     const browser = new Browser();
     browser.put(session('current', nowSeconds() + 3000), 'host');
