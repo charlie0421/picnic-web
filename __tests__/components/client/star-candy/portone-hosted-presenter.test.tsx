@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 // Real presenter, selector, handlers, hosted dialog and browser library. Only the network, auth, SDK and layout chrome are fakes.
 const ORDER = '22222222-2222-4222-8222-222222222222';
@@ -132,12 +132,87 @@ describe('star-candy PortOne purchase for a regular customer', () => {
     mocks.auth.userProfile = { is_admin: true }; server();
     expect((await renderPresenter()).disabled).toBe(false);
   });
+  it('shows the selected product and amount before consent and replaces them with the server quote before launch', async () => {
+    flags(true, true);
+    const calls = server({
+      order: () => json({
+        contractVersion: 'web-payment-order.v1', orderId: ORDER, quoteId: ORDER, replayed: false,
+        quote: { productId: 'STAR_100', productName: 'Quoted Star 100', provider: 'portone', environment: 'LIVE',
+          billingCountry: 'KR', amountMinor: '1200', currency: 'KRW', acceptedPolicyVersion: 'policy-1', expiresAt: future() },
+      }),
+      checkout: () => json({ state: 'READY', orderId: ORDER, environment: 'LIVE', productId: 'STAR_100',
+        expiresAt: future(), continuation: `v1.9999999999.${'A'.repeat(43)}`, sdk: { ...sdk, totalAmount: 1200 } }),
+      confirm: () => json({ state: 'GRANTED', orderId: ORDER }),
+    });
+    fireEvent.click(await renderPresenter());
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Star 100')).toBeTruthy();
+    expect(dialog.getByText('1,000원')).toBeTruthy();
+    expect((dialog.getByRole('button', { name: 'confirm_payment' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(calls.filter(call => call.url === '/api/payment/orders')).toHaveLength(0);
+
+    fireEvent.click(dialog.getByRole('checkbox'));
+    fireEvent.click(dialog.getByRole('button', { name: 'confirm_payment' }));
+    expect(await dialog.findByText('Quoted Star 100')).toBeTruthy();
+    expect(dialog.getByText('1,200원')).toBeTruthy();
+    expect(dialog.queryByText('1,000원')).toBeNull();
+    expect(dialog.getByRole('button', { name: '결제창 열기' })).toBeTruthy();
+    expect(calls.filter(call => call.url.endsWith('/checkout'))).toHaveLength(0);
+    (window as any).PortOne.requestPayment.mockResolvedValue({ paymentId: PAYMENT, txId: 'tx-hosted', paymentToken: 'private-token' });
+    fireEvent.click(dialog.getByRole('button', { name: '결제창 열기' }));
+    expect(await dialog.findByText('payment_success')).toBeTruthy();
+    expect(dialog.queryByText('1,000원')).toBeNull();
+    expect(dialog.queryByRole('checkbox')).toBeNull();
+  });
+  it.each([false, true])('starts the selected product after another product left an unlaunched attempt with quote=%s', async hasQuote => {
+    flags(true, true);
+    const calls = server();
+    const oldRequestId = '55555555-5555-4555-8555-555555555555';
+    sessionStorage.setItem(`picnic.portone-hosted.v1:${mocks.auth.user?.id}`, JSON.stringify({
+      input: { productId: 'STAR_200', provider: 'portone', billingCountry: 'KR', requestId: oldRequestId,
+        acceptedPolicyVersion: 'policy-1' }, launched: false,
+      ...(hasQuote ? { quote: { orderId: ORDER, name: 'Star 200', amount: 2000, expiresAt: future(), environment: 'LIVE' } } : {}),
+    }));
+    fireEvent.click(await renderPresenter());
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Star 100')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('checkbox'));
+    fireEvent.click(dialog.getByRole('button', { name: 'confirm_payment' }));
+    await waitFor(() => {
+      const order = calls.find(call => call.url === '/api/payment/orders');
+      expect(order?.body).toMatchObject({ productId: 'STAR_100', provider: 'portone' });
+      expect(order?.body.requestId).not.toBe(oldRequestId);
+    });
+  });
+  it.each(['PENDING', 'AWAITING_DEPOSIT'])('preserves a launched order for a different product while %s', async state => {
+    flags(true, true);
+    const calls = server({ lookup: () => json({ state, orderId: ORDER }) });
+    const storageKey = `picnic.portone-hosted.v1:${mocks.auth.user?.id}`;
+    const previousAttempt = JSON.stringify({
+      input: { productId: 'STAR_200', provider: 'portone', billingCountry: 'KR',
+        requestId: '55555555-5555-4555-8555-555555555555', acceptedPolicyVersion: 'policy-1' },
+      launched: true,
+      quote: { orderId: ORDER, name: 'Star 200', amount: 2000, expiresAt: future(), environment: 'LIVE' },
+    });
+    sessionStorage.setItem(storageKey, previousAttempt);
+    fireEvent.click(await renderPresenter());
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByRole('checkbox')).toBeNull();
+    expect(dialog.queryByText('1,000원')).toBeNull();
+    expect(dialog.queryByText('2,000원')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'label_payment_status' }));
+    await dialog.findByRole('status');
+    expect(calls.filter(call => call.url.endsWith('/lookup')).map(call => call.url))
+      .toEqual([`/api/payment/orders/${ORDER}/portone/hosted/lookup`]);
+    expect(calls.filter(call => call.url === '/api/payment/orders')).toHaveLength(0);
+    expect(sessionStorage.getItem(storageKey)).toBe(previousAttempt);
+  });
   it('opens one order, launches one public SDK request and shows pending after confirmation, even on double clicks', async () => {
     flags(true, true); const calls = server();
     const button = await renderPresenter();
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    const dialog = await screen.findByRole('dialog', { name: 'PortOne' });
+    const dialog = await screen.findByRole('dialog', { name: '별사탕 결제' });
     fireEvent.click(screen.getByRole('checkbox'));
     const quote = screen.getByRole('button', { name: 'confirm_payment' });
     await act(async () => { fireEvent.click(quote); fireEvent.click(quote); });
@@ -165,7 +240,7 @@ describe('star-candy PortOne purchase for a regular customer', () => {
   it('shows a recoverable message when the order is closed for this customer (for example a TEST order)', async () => {
     flags(true, true); server({ order: () => json({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403) });
     fireEvent.click(await renderPresenter());
-    await screen.findByRole('dialog', { name: 'PortOne' });
+    await screen.findByRole('dialog', { name: '별사탕 결제' });
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'confirm_payment' })); });
     expect(await screen.findByText(/지금은 이 결제 수단을 사용할 수 없습니다/)).toBeTruthy();
@@ -249,7 +324,7 @@ describe('star-candy PortOne purchase for a regular customer', () => {
   it('shows the same recoverable message when hosted checkout is not open yet, and keeps the order to retry', async () => {
     flags(true, true); server({ checkout: () => json({ state: 'UNAVAILABLE', orderId: ORDER }, 503) });
     fireEvent.click(await renderPresenter());
-    await screen.findByRole('dialog', { name: 'PortOne' });
+    await screen.findByRole('dialog', { name: '별사탕 결제' });
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'confirm_payment' })); });
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: '결제창 열기' })); });
@@ -285,7 +360,7 @@ describe('star-candy PortOne purchase for a regular customer', () => {
     const button = await renderPresenter();
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    await screen.findByRole('dialog', { name: 'PortOne' });
+    await screen.findByRole('dialog', { name: '별사탕 결제' });
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'confirm_payment' })); });
     (window as any).PortOne.requestPayment.mockResolvedValue({ paymentId: PAYMENT, txId: 'tx-hosted', paymentToken: 'private-token' });
@@ -447,7 +522,7 @@ describe('star-candy PortOne purchase for a regular customer', () => {
     const button = await renderPresenter();
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    await screen.findByRole('dialog', { name: 'PortOne' });
+    await screen.findByRole('dialog', { name: '별사탕 결제' });
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'confirm_payment' })); });
     (window as any).PortOne.requestPayment.mockImplementation(() => new Promise(() => undefined));

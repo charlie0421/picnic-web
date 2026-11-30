@@ -164,11 +164,18 @@ export function StarCandyProductsPresenter({
     clearHostedResume(storage);
     setPortOneResumeOrderId(order);
   }, [isInitialized, user, returnSeen, pathname, currentLanguage, router, showLoginRequired]);
-  const productName = (productId: string) => {
-    const product = products.find(item => item.id.toUpperCase() === productId.toUpperCase());
+  const findProduct = (productId: string) => products.find(item => item.id.toUpperCase() === productId.toUpperCase());
+  const localizedProductName = (product?: Products) => {
     const name = product ? getSafeLocalizedString(product.product_name, currentLanguage) : '';
     return typeof name === 'string' && name.trim() ? name.trim() : null;
   };
+  const productName = (productId: string) => localizedProductName(findProduct(productId));
+  const hostedProduct = portOneHostedProductId ? findProduct(portOneHostedProductId) : undefined;
+  const hostedName = localizedProductName(hostedProduct);
+  const hostedAmount = hostedProduct?.web_price_krw;
+  const hostedProductPreview = hostedName && typeof hostedAmount === 'number' && hostedAmount > 0
+    ? { name: hostedName, amount: hostedAmount }
+    : null;
 
   // 서버 컴포넌트에서 완성된 데이터만 전달받음
   // 로딩 상태는 페이지 레벨의 loading.tsx에서 처리됨
@@ -379,6 +386,7 @@ export function StarCandyProductsPresenter({
       {user && PORTONE_HOSTED_CHECKOUT_ENABLED && (portOneHostedProductId || portOneResumeOrderId) && (
         <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
           resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
+          productPreview={hostedProductPreview}
           onClose={() => { closePortOneHostedCheckout(); setPortOneResumeOrderId(null); }} />
       )}
       {user && isAdmin && payPalProductId && (

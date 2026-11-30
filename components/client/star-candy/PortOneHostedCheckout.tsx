@@ -10,11 +10,13 @@ import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUna
   type HostedAttempt, type HostedCheckout, type HostedQuote, type HostedState } from '@/lib/payment/portone-hosted-browser';
 
 type Props = { userId: string; productId: string | null; resumeOrderId: string | null; canLaunch: boolean; language: string;
-  t: (key: string) => string; onClose: () => void; productName?: (productId: string) => string | null };
+  t: (key: string) => string; onClose: () => void; productName?: (productId: string) => string | null;
+  productPreview?: { name: string; amount: number } | null };
 
 const STATUS_INTERVAL_MS = 5_000;
 const STATUS_FAST_WINDOW_MS = 120_000;
 const STATUS_SLOW_INTERVAL_MS = 30_000;
+const PRIMARY_BUTTON = 'min-h-11 w-full rounded-xl bg-violet-700 px-4 py-3 text-sm font-semibold text-white hover:bg-violet-800 focus-visible:ring-2 focus-visible:ring-violet-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
 
 function waitingForStatus(state: HostedState | null) {
   return state === 'PENDING' || state === 'AWAITING_DEPOSIT' || state === 'REFUND_PENDING';
@@ -50,7 +52,7 @@ function mobileBrowser() {
  * One PortOne choice: the merchant PG window shows the methods its channel offers. PICNIC adds no method picker.
  * The server binds order, environment, channel and price; this dialog never sees credentials or decides payment results.
  */
-export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLaunch, language, t, onClose, productName }: Props) {
+export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLaunch, language, t, onClose, productName, productPreview }: Props) {
   const { mutate } = useSWRConfig();
   const storageKey = 'picnic.portone-hosted.v1:' + userId;
   const policy = process.env.NEXT_PUBLIC_WEB_PORTONE_POLICY_VERSION;
@@ -74,9 +76,10 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   // On a return the owned order decides. A saved attempt counts only when it is that same order; an unrelated saved
   // attempt is never shown, used, launched or erased here.
   const related = !resumeOrderId || attempt?.quote?.orderId === resumeOrderId;
-  const quote = related ? attempt?.quote : undefined;
-  const orderId = resumeOrderId ?? quote?.orderId ?? null;
   const sameProduct = !productId || !attempt || attempt.input.productId === productId.toUpperCase();
+  // A launched order stays available for status checks even when a different product is selected.
+  const quote = related && (sameProduct || attempt?.launched) ? attempt?.quote : undefined;
+  const orderId = resumeOrderId ?? quote?.orderId ?? null;
   const granted = outcome === 'GRANTED';
   const pending = outcome === 'PENDING';
   const waiting = waitingForStatus(outcome);
@@ -86,7 +89,9 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   // On a return, with or without a saved quote, an owned positive NOT_SUBMITTED allows one explicit same-order reopen.
   // It always comes from the canonical server checkout. Never a new order, a saved price or a stored token.
   const canReopen = Boolean(canLaunch && resumeOrderId && outcome === 'NOT_SUBMITTED');
-  const label = outcome ? statusLabel(outcome, ko) : null;
+  const canStart = canLaunch && !quote && !resumeOrderId && productId && !granted && outcome !== 'REFUNDED';
+  const summary = quote ? (sameProduct ? quote : null) : canStart ? productPreview : null;
+  const status = granted ? t('payment_success') : pending ? t('label_payment_pending') : outcome && statusLabel(outcome, ko);
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
@@ -169,11 +174,11 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canLaunch || !productId || !policy || !consent || attempt?.quote) return;
+    if (!canStart || !productId || !productPreview || !policy || !consent) return;
     await run(async () => {
       // A new purchase after an ended attempt starts without the old outcome.
       setOutcome(null);
-      const input = attempt?.input ?? { productId: productId.toUpperCase(), provider: 'portone' as const, billingCountry: 'KR',
+      const input = (sameProduct ? attempt?.input : null) ?? { productId: productId.toUpperCase(), provider: 'portone' as const, billingCountry: 'KR',
         requestId: crypto.randomUUID(), acceptedPolicyVersion: policy };
       save({ input, launched: false });
       try {
@@ -223,22 +228,46 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   }
 
   return (
-    <Dialog isOpen onClose={() => { if (!inFlight.current) onClose(); }} title="PortOne" size="md">
-      <Dialog.Content className="space-y-4">
-        {canLaunch && !quote && !resumeOrderId && productId && outcome !== 'REFUNDED' && (
+    <Dialog isOpen onClose={() => { if (!inFlight.current) onClose(); }} title={ko ? '별사탕 결제' : 'Star candy checkout'}
+      size="md" contentClassName="overflow-y-auto">
+      <Dialog.Content className="space-y-4" aria-busy={busy}>
+        {summary && (
+          <dl aria-live="polite" aria-atomic="true" className="space-y-3 rounded-2xl border border-violet-100 bg-violet-50/70 p-4 sm:p-5">
+            <div>
+              <dt className="text-xs font-medium text-gray-600">{ko ? '구매 상품' : 'Product'}</dt>
+              <dd className="mt-1 break-words text-base font-semibold text-gray-900">{summary.name}</dd>
+            </div>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-violet-100 pt-3">
+              <dt className="text-sm font-medium text-gray-700">{ko ? '결제 금액' : 'Total'}</dt>
+              <dd className="text-xl font-bold tabular-nums text-gray-950 sm:text-2xl">
+                {summary.amount.toLocaleString(ko ? 'ko-KR' : 'en-US')}{ko ? '원' : ' KRW'}
+              </dd>
+            </div>
+          </dl>
+        )}
+        {status && (
+          <p role="status" className={`rounded-xl border px-4 py-3 text-sm font-medium leading-6 ${granted
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            : 'border-gray-200 bg-gray-50 text-gray-800'}`}>{status}</p>
+        )}
+        {quote && !sameProduct && !status && (
+          <p className="text-sm leading-6 text-gray-700">
+            {ko ? '앞서 시작한 주문의 결제 상태를 확인해 주세요.' : 'Check the payment status of the order you started earlier.'}
+          </p>
+        )}
+        {canStart && productPreview && (
           <form onSubmit={start} className="space-y-4">
-            <label className="flex items-start gap-2 text-sm">
-              <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} disabled={busy} className="mt-1" />
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-gray-200 p-3 text-sm leading-5 text-gray-700">
+              <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)}
+                disabled={busy} className="mt-0.5 h-4 w-4 shrink-0 accent-violet-700 focus-visible:ring-2 focus-visible:ring-violet-600" />
               {t('payment_terms_notice')}
             </label>
             <button type="submit" disabled={!policy || !consent || busy || restored.failed}
-              className="rounded-md bg-primary px-4 py-2 text-white disabled:opacity-50">{t('confirm_payment')}</button>
+              className={PRIMARY_BUTTON}>
+              {busy ? t('processing') : t('confirm_payment')}
+            </button>
           </form>
         )}
-        {quote && sameProduct && <>
-          <p className="text-sm">{quote.name}</p>
-          <p className="text-lg font-semibold">{quote.amount.toLocaleString('ko-KR')}{ko ? '원' : ' KRW'}</p>
-        </>}
         {(canPay || canReopen) && buyerNeeded && (
           <fieldset className="space-y-2 text-sm">
             <legend>{ko ? '결제사 요청 구매자 정보' : 'Buyer details requested by the payment provider'}</legend>
@@ -248,33 +277,32 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
                 <input value={buyer[field]} autoComplete="off" maxLength={field === 'email' ? 254 : 80}
                   type={field === 'email' ? 'email' : field === 'phoneNumber' ? 'tel' : 'text'}
                   onChange={event => setBuyer(current => ({ ...current, [field]: event.target.value }))}
-                  className="mt-1 block w-full rounded-md border px-3 py-2" />
+                  className="mt-1 block min-h-11 w-full rounded-lg border border-gray-200 px-3 py-2 focus-visible:ring-2 focus-visible:ring-violet-600" />
               </label>
             ))}
           </fieldset>
         )}
         {canPay && (
           <button type="button" disabled={busy} onClick={() => { void startPayment(); }}
-            className="rounded-md bg-primary px-4 py-2 text-white disabled:opacity-50">
+            className={PRIMARY_BUTTON}>
             {ko ? '결제창 열기' : 'Open payment window'}
           </button>
         )}
         {canReopen && <>
-          <p className="text-sm">{ko ? '이 주문은 아직 결제 승인 전입니다. 같은 주문으로 결제창을 다시 열 수 있습니다.'
+          <p className="text-sm leading-6 text-gray-600">{ko ? '이 주문은 아직 결제 승인 전입니다. 같은 주문으로 결제창을 다시 열 수 있습니다.'
             : 'This order is not yet confirmed. You can reopen the payment window for the same order.'}</p>
           <button type="button" disabled={busy} onClick={() => { void startPayment(); }}
-            className="rounded-md bg-primary px-4 py-2 text-white disabled:opacity-50">
+            className={PRIMARY_BUTTON}>
             {ko ? '같은 주문으로 결제창 다시 열기' : 'Reopen the payment window for this order'}
           </button>
         </>}
         {orderId && (
-          <button type="button" disabled={busy} onClick={() => { void run(refresh); }} className="ml-2 rounded-md border px-4 py-2 text-sm">
+          <button type="button" disabled={busy} onClick={() => { void run(refresh); }}
+            className="min-h-11 w-full rounded-xl border border-gray-300 px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-violet-600 disabled:opacity-50">
             {t('label_payment_status')}
           </button>
         )}
-        {(granted || pending) && <p role="status">{granted ? t('payment_success') : t('label_payment_pending')}</p>}
-        {label && <p role="status">{label}</p>}
-        {(unavailable || outcome === 'UNAVAILABLE') && (
+        {(unavailable || outcome === 'UNAVAILABLE' || (canStart && !productPreview)) && (
           <p role="alert" className="text-sm text-red-700">{ko
             ? '지금은 이 결제 수단을 사용할 수 없습니다. 잠시 후 다시 시도하거나 다른 결제 수단을 선택해 주세요.'
             : 'This payment option is not available right now. Try again later or choose another payment method.'}</p>
