@@ -77,7 +77,7 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
         } catch {
           // 세션 폐기 실패는 응답 코드로 대신 알린다
         }
-        sessionCookies.clearSession();
+        sessionCookies.clearSession(process.env.NEXT_PUBLIC_SUPABASE_URL!);
         return withCookies(NextResponse.json(
           { error: profileError ? 'withdrawal-check-failed' : 'withdrawn', success: false },
           { status: profileError ? 503 : 403 },

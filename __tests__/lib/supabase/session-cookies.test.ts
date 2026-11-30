@@ -7,7 +7,7 @@ import {
   sharedCookieDomain,
 } from '@/lib/supabase/session-cookies';
 import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
-import { cookiePairs, encoded, nowSeconds, session, STORAGE_KEY, VERIFIER_KEY, type FixtureSession } from '../../helpers/auth-session-fixture';
+import { cookiePairs, encoded, nowSeconds, session, STORAGE_KEY, SUPABASE_URL, VERIFIER_KEY, type FixtureSession } from '../../helpers/auth-session-fixture';
 
 const header = (...sets: (FixtureSession | [string, string])[]) =>
   sets.flatMap((entry) => (Array.isArray(entry) ? [entry] : cookiePairs(entry))).map(([name, value]) => `${name}=${value}`).join('; ');
@@ -110,7 +110,7 @@ describe('resolveSessionCookies', () => {
 
   it('uses none of several unreadable copies, and leaves a single one alone', () => {
     const quoted = resolve(header([STORAGE_KEY, `"${encoded(newer)}"`], [STORAGE_KEY, `"${encoded(older)}"`]));
-    expect([quoted.values.size, quoted.stale, quoted.repairable]).toEqual([0, true, []]);
+    expect([quoted.values.size, quoted.stale]).toEqual([0, true]);
     expect(resolve(header([STORAGE_KEY, `"${encoded(newer)}"`])).values.size).toBe(1);
   });
 
@@ -120,7 +120,6 @@ describe('resolveSessionCookies', () => {
     expect(sameTail).toEqual(tail);
     for (const order of [[oldHead, tail, newHead], [newHead, oldHead, tail]]) {
       expect(picked(header(...order))).toBe('gen-2');
-      expect(resolve(header(...order)).repairable).toEqual([STORAGE_KEY]);
     }
   });
 
@@ -130,7 +129,7 @@ describe('resolveSessionCookies', () => {
     const b = cookiePairs(session('b', now + 3000, long));
     for (const order of [[...a, ...b], [...b, ...a], [a[0], b[0], b[1], a[1], a[2], b[2], ...a.slice(3), ...b.slice(3)]]) {
       const result = resolve(header(...order));
-      expect([result.values.size, result.stale, result.repairable]).toEqual([0, true, []]);
+      expect([result.values.size, result.stale]).toEqual([0, true]);
     }
     expect(picked(header(...b))).toBe('b');
     expect(picked(header(...b, [`${STORAGE_KEY}.${b.length}`, 'leftover']))).toBe('b');
@@ -143,11 +142,9 @@ describe('resolveSessionCookies', () => {
       const b = session('refresh-b', now + 3000, { padding: 4000, claims });
       const [x, y] = [cookiePairs(a), cookiePairs(b)];
       const crossed = header(x[0], y[0], ...y.slice(1).flatMap((pair, i) => [pair, x[i + 1]]));
-      const result = resolve(crossed);
       const token = picked(crossed);
       expect([null, 'refresh-b']).toContain(token);
       if (token) safe += 1;
-      expect(result.repairable.length).toBe(token ? 1 : 0);
     }
     expect(safe).toBeGreaterThan(0);
     expect(safe).toBeLessThan(500);
@@ -177,14 +174,27 @@ describe('resolveSessionCookies', () => {
     expect(picked(header(older, edited))).toBe('edited');
   });
 
-  it('does not guess between two tokens of the same second, and does not mind two copies of one token', () => {
-    const tied = resolve(header(session('one', now + 100), session('two', now + 100)));
-    expect([tied.stale, tied.repairable, tied.values.size]).toEqual([true, [], 1]);
-    expect(resolve(header(session('one', now + 100), session('two', now + 100), session('two', now + 100))).repairable).toEqual([]);
-    const same = resolve(header(session('one', now + 100), session('one', now + 100)));
-    expect(same.repairable).toEqual([STORAGE_KEY]);
-    const third = resolve(header(session('one', now + 100), session('two', now + 100), session('three', now + 200)));
-    expect([third.repairable, third.values.get(STORAGE_KEY)]).toEqual([[STORAGE_KEY], encoded(session('three', now + 200))]);
+  it('does not fall back to an older copy when the newer one cannot be told apart', () => {
+    const fits = cookiePairs(session('fits', now + 100, { padding: 4000 }));
+    for (const claims of [1500, 1700, 2500, 4000]) {
+      const long = cookiePairs(session('long', now + 3000, { padding: 4000, claims }));
+      for (const order of [[...fits, ...long], [...long, ...fits], [fits[0], long[0], ...long.slice(1), ...fits.slice(1)]]) {
+        expect(['long', null]).toContain(picked(header(...order)));
+      }
+      expect(['long', null]).toContain(picked(header(...long, [STORAGE_KEY, encoded(older)])));
+    }
+  });
+
+  it('is not disturbed by garbage in another scope', () => {
+    for (const garbage of ['garbage', 'base64-AAAA', `base64-${Buffer.from('{"x":1').toString('base64url')}`]) {
+      expect(picked(header([`${STORAGE_KEY}.0`, garbage], ...cookiePairs(longNewer)))).toBe('long-newer');
+      expect(picked(header(...cookiePairs(longNewer), [`${STORAGE_KEY}.0`, garbage]))).toBe('long-newer');
+    }
+  });
+
+  it('takes the later of two copies of one second, and the newer of three', () => {
+    expect(picked(header(session('one', now + 100), session('two', now + 100)))).toBe('two');
+    expect(picked(header(session('one', now + 100), session('three', now + 200), session('two', now + 100)))).toBe('three');
   });
 
   it('reads percent-encoded values', () => {
@@ -205,7 +215,6 @@ describe('resolveSessionCookies', () => {
     const damaged = resolve(header([STORAGE_KEY, 'damaged']));
     expect(damaged.stale).toBe(false);
     expect(damaged.values.get(STORAGE_KEY)).toBe('damaged');
-    expect(damaged.repairable).toEqual([]);
   });
 
   it('does not treat the verifier or other cookies as a session', () => {
@@ -293,6 +302,17 @@ describe('createSessionCookieStore', () => {
     expect(res.headers.getSetCookie().join()).not.toContain('sb-other');
   });
 
+  it('clears only the session of its own project', () => {
+    const store = createSessionCookieStore(`${header(longNewer)}; sb-other-auth-token=${encoded(older)}`, 'www.picnic.fan');
+    store.cookies.setAll([{ name: STORAGE_KEY, value: 'just-written', options }]);
+    store.clearSession(SUPABASE_URL);
+    const res = response();
+    store.applyTo(res);
+    expect([...res.named.keys()].sort()).toEqual([STORAGE_KEY, `${STORAGE_KEY}.0`, `${STORAGE_KEY}.1`]);
+    for (const cookie of res.named.values()) expect(cookie).toMatchObject({ value: '', maxAge: 0 });
+    expect(res.headers.getSetCookie().join()).not.toContain('sb-other');
+  });
+
   it('shows the client its own writes', () => {
     const store = createSessionCookieStore(header(newer), 'www.picnic.fan');
     store.cookies.setAll([{ name: `${STORAGE_KEY}.0`, value: 'a', options }, { name: STORAGE_KEY, value: '', options }]);
@@ -305,7 +325,7 @@ describe('createSessionCookieStore', () => {
       store.cookies.setAll([{ name: `${STORAGE_KEY}.0`, value: 'changed', options }]);
       const res = response();
       store.applyTo(res);
-      expect(res.named.size).toBe(host === 'www.picnic.fan' ? 2 : 1);
+      expect(res.named.size).toBe(2);
       for (const cookie of res.named.values()) expect((cookie as { secure?: boolean }).secure).toBe(secure);
     }
   });
@@ -325,7 +345,7 @@ describe('createSessionCookieStore', () => {
     expect(renewed.named.get(STORAGE_KEY)).toMatchObject({ value: 'short' });
     expect(renewed.named.get(`${STORAGE_KEY}.1`)).toMatchObject({ value: '', maxAge: 0 });
 
-    removal.clearSession();
+    removal.clearSession(SUPABASE_URL);
     const cleared = response();
     removal.applyTo(cleared);
     expect(cleared.named.size).toBe(2);
@@ -350,12 +370,13 @@ describe('createSessionCookieStore', () => {
     expect(res.headers.getSetCookie()).toEqual([expect.stringMatching(new RegExp(`^${VERIFIER_KEY}=;.*Domain=\\.picnic\\.fan`))]);
   });
 
-  it.each(['localhost:3000', 'picnic-web-git-x.vercel.app', null])('on %s it only writes what the client wrote', (host) => {
-    const store = createSessionCookieStore(header(longNewer), host);
-    store.cookies.setAll([{ name: `${STORAGE_KEY}.0`, value: 'changed', options: { path: '/', sameSite: 'lax' } }]);
+  it.each(['localhost:3000', 'picnic-web-git-x.vercel.app', null])('on %s it writes host-only, removes obsolete chunks and expires nothing shared', (host) => {
+    const store = createSessionCookieStore(header(longNewer), host, { hideSession: true });
+    store.cookies.setAll([{ name: STORAGE_KEY, value: 'new-login', options: { path: '/', sameSite: 'lax' } }]);
     const res = response();
     store.applyTo(res);
-    expect([...res.named.keys()]).toEqual([`${STORAGE_KEY}.0`]);
+    expect(res.named.get(STORAGE_KEY)).toMatchObject({ value: 'new-login' });
+    for (const i of [0, 1]) expect(res.named.get(`${STORAGE_KEY}.${i}`)).toMatchObject({ value: '', maxAge: 0 });
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 

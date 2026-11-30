@@ -128,7 +128,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
             const withdrawnResponse = NextResponse.redirect(withdrawnRedirectUrl);
 
             // signOut 이 실패했어도 이 로그인의 세션 쿠키는 남기지 않는다
-            sessionCookies.clearSession();
+            sessionCookies.clearSession(process.env.NEXT_PUBLIC_SUPABASE_URL!);
             sessionCookies.applyTo(withdrawnResponse, cookieDefaults);
 
             return withdrawnResponse;

@@ -133,6 +133,7 @@ describe('lib/supabase/client', () => {
       const mock = createMockClient() as ReturnType<typeof createMockClient> & { auth: Record<string, unknown> };
       let cookies: { setAll(list: unknown[]): void };
       const removal = [{ name: 'sb-test-auth-token-code-verifier', value: '', options: { path: '/', maxAge: 0 } }];
+      mock.auth.initialize = async () => ({ error: null });
       mock.auth.exchangeCodeForSession = async () => { cookies.setAll(removal); return document.cookie; };
       mockCreateBrowserClient.mockReturnValue(mock);
       const client = createBrowserSupabaseClient();

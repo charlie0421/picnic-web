@@ -163,7 +163,7 @@ export async function middleware(req: NextRequest) {
           try {
             await supabase.auth.signOut();
           } catch (_) {}
-          sessionCookies.clearSession();
+          sessionCookies.clearSession(supabaseUrl);
 
           // 로그인 페이지에서는 세션만 끊고 보낸다(리다이렉트하면 돌고 돈다). 코드 교환에 실패했거나
           // 공급자에서 취소하고 돌아온 탈퇴 계정이 여기로 온다.

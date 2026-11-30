@@ -43,6 +43,7 @@ const req = () =>
 
 describe('POST /api/auth/exchange-code — 탈퇴 계정', () => {
   beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://test.supabase.co');
     mocks.signOut.mockClear();
     mocks.invoke.mockClear();
     mocks.profileError = null;
