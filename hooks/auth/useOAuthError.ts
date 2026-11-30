@@ -5,6 +5,7 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { debugLog } from '@/utils/debug';
 import { useWithdrawnUserDialog } from '@/components/ui/Dialog/DialogProvider';
 import { useLanguageStore } from '@/stores/languageStore';
+import { useTranslationReady } from '@/hooks/useTranslationReady';
 
 export function useOAuthError(
   mounted: boolean,
@@ -14,9 +15,11 @@ export function useOAuthError(
   const searchParams = useSearchParams();
   const showWithdrawnUserDialog = useWithdrawnUserDialog();
   const { t } = useLanguageStore();
+  // 번역이 준비되기 전의 t() 는 빈 문자열이다. 그때 처리하면 문구 없이 주소의 error 만 지워진다.
+  const translationReady = useTranslationReady();
 
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || !translationReady) return;
 
     const error = searchParams.get('error');
     const errorDescription = searchParams.get('error_description');
@@ -63,5 +66,5 @@ export function useOAuthError(
       url.searchParams.delete('error_description');
       router.replace(url.toString());
     }
-  }, [mounted, searchParams, router, setError, showWithdrawnUserDialog, t]);
+  }, [mounted, translationReady, searchParams, router, setError, showWithdrawnUserDialog, t]);
 }

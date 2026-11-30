@@ -43,6 +43,7 @@ describe('/api/auth/callback session cookie scope', () => {
       const response = await signIn(browser);
 
       expect(server.exchanged).toBe(1);
+      expect(server.refreshed).toEqual([]); // 곧 바뀔 세션을 교환과 동시에 갱신하지 않는다
       expect(response.headers.get('location')).toBe(`${SITE}/ko/vote`);
       expect(browser.scopes().every((scope) => scope.endsWith('@host'))).toBe(true);
       expect(browser.scopes(/verifier/)).toEqual([]);
@@ -92,6 +93,26 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(location.origin).toBe(SITE);
     expect(location.pathname).toBe(`/${lang}/login`);
     expect([...location.searchParams]).toEqual([['error', 'auth_exchange_failed']]);
+  });
+
+  it('the callback of a user who still has a valid session replaces it', async () => {
+    server.current = 'old';
+    const browser = new Browser();
+    browser.put(session('old', nowSeconds() - 60, { padding: 4000 }), 'host');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    await signIn(browser);
+    expect(server.refreshed).toEqual([]);
+    expect(browser.scopes()).toEqual([`${STORAGE_KEY}@host`]);
+    expect(browser.hostSession()?.refresh_token).toBe('login-1');
+  });
+
+  it('a failed exchange leaves the cookies as they are', async () => {
+    const browser = new Browser();
+    browser.put(session('old-host', nowSeconds() + 3000, {}), 'host');
+    const before = browser.header();
+    const response = await signIn(browser);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(browser.header()).toBe(before);
   });
 
   it('a callback without a code goes to the login page too', async () => {

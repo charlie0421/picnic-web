@@ -208,16 +208,21 @@ type CookieResponse = { headers: Headers; cookies: { set(cookie: { name: string;
 
 /**
  * 요청 하나의 로그인 쿠키. `cookies` 를 createServerClient 에 넘기고, 응답을 만든 뒤 `applyTo` 를 한 번 부른다.
- * `keepVerifier` 는 PKCE 검증값을 건드리지 않게 한다. 검증값은 코드 교환만 지울 수 있다 — 갱신에 실패한 세션을
- * 지우면서 함께 지우면(auth-js `_removeSession`), 다른 탭에서 진행 중인 로그인이 끝나지 못한다.
+ *
+ * - `keepVerifier`: PKCE 검증값을 건드리지 않는다. 검증값은 코드 교환만 지울 수 있다 — 갱신에 실패한 세션을
+ *   지우면서 함께 지우면(auth-js `_removeSession`), 다른 탭에서 진행 중인 로그인이 끝나지 못한다.
+ * - `hideSession`: 지금 세션을 클라이언트에 보이지 않는다. 코드 교환에 쓴다. createServerClient 는 만들자마자
+ *   저장된 세션을 읽고(`_emitInitialSession`) 만료됐으면 교환과 동시에 갱신한다. 곧 바뀔 세션의 갱신 결과가
+ *   새 로그인과 섞이지 않게 한다. 받은 사본은 새 세션을 쓸 때 모두 지워진다.
  */
 export function createSessionCookieStore(
   header: string | null | undefined,
   host: string | null | undefined,
-  { keepVerifier = false }: { keepVerifier?: boolean } = {},
+  { keepVerifier = false, hideSession = false }: { keepVerifier?: boolean; hideSession?: boolean } = {},
 ) {
   const pairs = parseCookiePairs(header);
-  const session = resolveSessionCookies(pairs);
+  const resolved = resolveSessionCookies(pairs);
+  const session: SessionCookies = hideSession ? { ...resolved, values: new Map() } : resolved;
   const writes = new Map<string, CookieWrite>();
   return {
     cookies: {
