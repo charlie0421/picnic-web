@@ -211,6 +211,18 @@ export function resolveSessionCookies(pairs: CookiePair[]): SessionCookies {
 /** @supabase/supabase-js 가 쓰는 세션 이름: `sb-<호스트의 첫 마디>-auth-token` */
 export const sessionKeyOf = (supabaseUrl: string) => `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
 
+/** 고른 세션의 access token. 세션 이름 하나만 본다. */
+export function accessTokenOf(session: SessionCookies, key: string): string | null {
+  let text = session.values.get(key) ?? '';
+  for (let index = 0; !session.values.has(key) && session.values.has(`${key}.${index}`); index += 1) text += session.values.get(`${key}.${index}`);
+  try {
+    const token = JSON.parse(decodeValue(text)).access_token;
+    return typeof token === 'string' ? token : null;
+  } catch {
+    return null;
+  }
+}
+
 export function serializeCookie({ name, value, options = {} }: CookieWrite): string {
   const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.path ?? '/'}`];
   if (options.domain) parts.push(`Domain=${options.domain}`);
@@ -259,13 +271,13 @@ export function planSessionCookies(
   }
   const liveOptions = sessionWrites.find((write) => write.value)?.options ?? DEFAULT_OPTIONS;
   const names = new Set([...Array.from(session.names).filter(mine), ...sessionWrites.map((write) => write.name)]);
+  // 새 값을 모두 쓴 뒤에 남는 이름을 지운다. 먼저 지우면 그사이 나간 요청에는 `.picnic.fan` 의 옛 사본만 실린다.
   names.forEach((name) => {
     expireShared.add(name);
-    cookies.push(
-      final.has(name)
-        ? { name, value: final.get(name)!, options: options.get(name) ?? liveOptions }
-        : { name, value: '', options: { ...liveOptions, ...options.get(name), maxAge: 0 } },
-    );
+    if (final.has(name)) cookies.push({ name, value: final.get(name)!, options: options.get(name) ?? liveOptions });
+  });
+  names.forEach((name) => {
+    if (!final.has(name)) cookies.push({ name, value: '', options: { ...liveOptions, ...options.get(name), maxAge: 0 } });
   });
   return { cookies, expireShared: shared ? Array.from(expireShared) : [] };
 }

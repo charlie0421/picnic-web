@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserClient } from '@supabase/ssr';
 import { createBrowserSessionCookies } from '@/lib/supabase/browser-session-cookies';
-import { parseCookiePairs, resolveSessionCookies } from '@/lib/supabase/session-cookies';
+import { accessTokenOf, parseCookiePairs, resolveSessionCookies } from '@/lib/supabase/session-cookies';
 import { AuthServer, cookiePairs, encoded, nowSeconds, session, STORAGE_KEY, SUPABASE_URL, VERIFIER_KEY, type FixtureSession } from '../../helpers/auth-session-fixture';
 
 const SLOT = `${STORAGE_KEY}-flow-abcdefgh12-code-verifier`;
@@ -127,19 +127,28 @@ describe('browser session cookies: reading and renewing', () => {
   });
 
   for (const [staleScope, currentScope] of [['host', 'shared'], ['shared', 'host']] as const) {
-    it(`the new session is readable after every single write (current is ${currentScope})`, () => {
-      put(session('stale', nowSeconds() - 600, { padding: 7000 }), staleScope);
-      put(session('current', nowSeconds() - 60, { padding: 4000 }), currentScope);
-      const seen: unknown[] = [];
-      const { setAll } = createBrowserSessionCookies(spy(() => {
-        const { values } = resolveSessionCookies(parseCookiePairs(document.cookie));
-        const text = Array.from({ length: values.size }, (_, i) => values.get(`${STORAGE_KEY}.${i}`)).join('');
-        seen.push(JSON.parse(Buffer.from(text.slice(7), 'base64url').toString('utf8')).refresh_token);
-      }), window.location);
-      setAll(cookiePairs(session('renewed', nowSeconds() + 3600, { padding: 4000 })).map(([name, value]) => ({ name, value, options: { path: '/' } })));
-      expect(seen.length).toBeGreaterThan(3);
-      expect(new Set(seen)).toEqual(new Set(['renewed']));
-    });
+    for (const [from, to] of [[4000, 4000], [4000, 0], [0, 4000], [7000, 4000], [4000, 7000], [0, 0]] as const) {
+      it(`no single write exposes the older copy (current is ${currentScope}, padding ${from} to ${to})`, () => {
+        put(session('stale', nowSeconds() - 600, { padding: from }), staleScope);
+        put(session('current', nowSeconds() - 60, { padding: from }), currentScope);
+        const seen: unknown[] = [];
+        const { setAll, getAll } = createBrowserSessionCookies(spy(() => {
+          const token = accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY);
+          seen.push(token === renewed.access_token ? 'renewed' : token === current.access_token ? 'current' : token);
+        }), window.location);
+        const renewed = session('renewed', nowSeconds() + 3600, { padding: to });
+        const current = session('current', nowSeconds() - 60, { padding: from });
+        const keep = cookiePairs(renewed);
+        const gone = getAll().map(({ name }) => name).filter((name) => name.startsWith(STORAGE_KEY) && !keep.some(([kept]) => kept === name));
+        setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), ...keep.map(([name, value]) => ({ name, value, options: { path: '/' } }))]);
+        // 새 세션이 다 써지기 전에는 방금 갱신한 것(재사용 허용 시간 안)이고, 그 뒤로는 새것이다. 오래전에 쓴 사본은 한 번도 나오지 않는다.
+        expect(seen.length).toBeGreaterThan(1);
+        expect(new Set(seen).has('renewed')).toBe(true);
+        expect(seen.filter((token) => token !== 'renewed' && token !== 'current')).toEqual([]);
+        expect(seen[seen.length - 1]).toBe('renewed');
+        expect(hostOnlyAfterDroppingShared()).toEqual(keep.map(([name]) => name));
+      });
+    }
   }
 
   it('writes Secure host-only cookies first and then expires the shared copy', () => {
