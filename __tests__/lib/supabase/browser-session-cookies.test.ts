@@ -222,7 +222,9 @@ describe('browser session cookies: reading and renewing', () => {
     expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(renewed.access_token);
 
     const next = createBrowserSessionCookies(document, window.location);
-    next.setAll([{ name: STORAGE_KEY, value: encoded(session('later', nowSeconds() + 7200)), options: { path: '/' } }]);
+    // SDK 는 새 세션을 쓰면서 보이던 다른 이름을 지운다
+    const gone = next.getAll().map(({ name }) => name).filter((name) => name.startsWith(STORAGE_KEY) && name !== STORAGE_KEY);
+    next.setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), { name: STORAGE_KEY, value: encoded(session('later', nowSeconds() + 7200)), options: { path: '/' } }]);
     expect(names()).toEqual([STORAGE_KEY]);
     expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
   });
