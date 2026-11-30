@@ -51,6 +51,12 @@ describe('the instant user is the user of the SDK', () => {
     expect(await sdkUser()).toBe(A);
   });
 
+  it('reads a renewal that stopped after its staged cookie', async () => {
+    document.cookie = `${STORAGE_KEY}-staged=${encoded(session('staged', nowSeconds() + 600, { userId: B }))}; Path=/; Max-Age=1000`;
+    expect(getInstantUserFromCookies()?.id).toBe(B);
+    expect(await sdkUser()).toBe(B);
+  });
+
   it('shows nobody when the SDK sees nobody', async () => {
     document.cookie = `${STORAGE_KEY}=damaged; Path=/; Max-Age=1000`;
     document.cookie = `sb-auth-token=${encodeURIComponent(JSON.stringify(session('legacy', nowSeconds() + 600, { userId: A })))}; Path=/; Max-Age=1000`;

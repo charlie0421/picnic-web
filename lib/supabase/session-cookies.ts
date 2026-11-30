@@ -48,6 +48,8 @@ export type SessionCookies = {
 };
 
 export const isSessionCookie = (name: string) => SESSION_NAME.test(name);
+/** 이 세션 이름의 쿠키인가(조각과 잠깐 두는 쿠키 포함) */
+export const isCookieOf = (name: string, key: string) => SESSION_NAME.exec(name)?.[1] === key;
 export const isVerifierCookie = (name: string) => VERIFIER_NAME.test(name);
 
 /** 예전 코드가 로그인 쿠키를 쓰던 공유 도메인. 우리 도메인이 아니면 null(로컬, *.vercel.app). */
@@ -368,7 +370,7 @@ export function createSessionCookieStore(
     clearSession(supabaseUrl: string): void {
       const key = sessionKeyOf(supabaseUrl);
       for (const name of [...Array.from(session.names), ...Array.from(writes.keys())]) {
-        if (SESSION_NAME.exec(name)?.[1] === key) writes.set(name, { name, value: '', options: { ...DEFAULT_OPTIONS, maxAge: 0 } });
+        if (isCookieOf(name, key)) writes.set(name, { name, value: '', options: { ...DEFAULT_OPTIONS, maxAge: 0 } });
       }
     },
     /** 사본이 겹쳐 온 요청이면 고른 것만 남긴 Cookie 헤더, 아니면 null(그대로 넘긴다). */

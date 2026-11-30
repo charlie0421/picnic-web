@@ -1,6 +1,6 @@
 // 쿠키 및 localStorage에서 Supabase 인증 토큰을 검색하는 유틸리티
 
-import { accessTokenOf, parseCookiePairs, resolveSessionCookies, sessionKeyOf } from '@/lib/supabase/session-cookies';
+import { accessTokenOf, isCookieOf, parseCookiePairs, resolveSessionCookies, sessionKeyOf } from '@/lib/supabase/session-cookies';
 import { debugLog, debugWarn } from './jwt-parser-core';
 
 /**
@@ -54,7 +54,7 @@ export function getSupabaseTokenFromCookies(): string | null {
     // 사본이 겹친 브라우저에서 화면에는 이전 계정이, 요청에는 지금 계정이 나간다. 있는데 읽을 수 없으면 다른 이름으로 넘어가지 않는다.
     const sessionKey = sessionKeyOf(supabaseUrl);
     const session = resolveSessionCookies(parseCookiePairs(document.cookie));
-    if (Array.from(session.names).some((name) => name === sessionKey || name.startsWith(`${sessionKey}.`))) {
+    if (Array.from(session.names).some((name) => isCookieOf(name, sessionKey))) {
       return accessTokenOf(session, sessionKey);
     }
 
