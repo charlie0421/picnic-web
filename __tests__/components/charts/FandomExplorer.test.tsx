@@ -1,0 +1,60 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import FandomExplorer from '@/components/charts/FandomExplorer';
+import en from '@/public/locales/en.json';
+
+let search = new URLSearchParams();
+vi.mock('next/navigation', () => ({
+    useSearchParams: () => search,
+    usePathname: () => '/en/charts/artists',
+    useRouter: () => ({ push: vi.fn() }),
+}));
+afterEach(() => vi.unstubAllGlobals());
+
+it.each([true, false])('rejects a search result from the other data source (preview=%s)', async (preview) => {
+    const subject = { entity: 'group', id: '11', name: { en: 'Unmatched source' }, group_name: null };
+    const headers = new Headers();
+    if (!preview) headers.set('X-Picnic-Data', 'synthetic');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json([subject], { headers })));
+    render(<FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={preview} />);
+    fireEvent.change(screen.getByPlaceholderText(en.kpop_fandom.searchHint), { target: { value: 'source' } });
+    await screen.findByText(en.kpop_dashboard.error + ' · ' + en.kpop_dashboard.retry);
+    expect(screen.queryByText('Unmatched source')).toBeNull();
+});
+
+const campaignId = '00000000-0000-4000-8000-000000000011';
+const locales = import.meta.glob<typeof en>('../../../public/locales/*.json', { eager: true, import: 'default' });
+const cases = Object.entries(locales).flatMap(([file, copy]) => {
+    const locale = file.replace(/^.*\/|\.json$/g, '');
+    return [{ locale, copy, company: false }, { locale, copy, company: true }];
+});
+it('covers the 12 languages', () => expect(cases).toHaveLength(24));
+it.each(cases)('names the combined country and shows votes only to a company ($locale, company=$company)', async ({ locale, copy, company }) => {
+    const cell = (value: number) => ({ status: 'available', value });
+    const report = {
+        status: 'ready', subject: { entity: 'artist', id: '11', name: { en: 'Unmatched source' }, group_name: null }, as_of: '2026-11-25T02:00:00Z',
+        metrics: { voters: cell(120), votes: cell(340), purchaser_voters: cell(20), viewers: cell(80) }, metric_basis: {},
+        series: [{ date: '2026-11-24', voters: cell(120), votes: cell(34560) }],
+        markets: [{ country: 'OTHER', voters: cell(50), buyers: cell(10), paid_units: cell(1), net_amounts: [] }],
+        ad_markets: [{ country: 'OTHER', viewers: cell(80) }], repeat_intervals: [], net_amounts: [],
+        campaigns: [], series_basis: 'published_window', country_basis: 'profile_at_publication',
+    };
+    search = new URLSearchParams(company
+        ? { id: '11', entity: 'artist', country: 'ALL', days: '30', mode: 'direct', scope: 'campaign', campaign: campaignId }
+        : { id: '11', entity: 'artist', country: 'OTHER', days: '30', mode: 'direct' });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(String(url).includes('campaigns=1') ? [{ id: campaignId, name: 'Campaign', shared: false }] : report)));
+    render(<FandomExplorer locale={locale} chart={copy.kpop_dashboard} copy={copy.kpop_fandom} preview={false} />);
+    await screen.findByRole('heading', { name: /Unmatched source/ });
+    const other = copy.kpop_dashboard.otherCountries;
+    expect(other).toBeTruthy();
+    expect(screen.getByRole('option', { name: other })).toHaveValue('OTHER');
+    // Option, market row and the legend of the map.
+    expect(screen.getAllByText(other)).toHaveLength(3);
+    const votes = screen.queryAllByText(copy.kpop_dashboard.votes);
+    if (company) {
+        // Metric card and table column, with the daily amount.
+        expect(votes).toHaveLength(2);
+        expect(screen.getByText(new Intl.NumberFormat(locale).format(34560))).toBeInTheDocument();
+    } else expect(votes).toHaveLength(0);
+    search = new URLSearchParams();
+});
