@@ -9,10 +9,11 @@ const chart = (change: Partial<ChartFilters>) => {
     return parseChartSnapshot(sampleMarketChart(filters), filters);
 };
 const order = (change: Partial<ChartFilters>) => chart(change).rankings.map((r) => r.id).join(',');
-const countries = ['ALL', 'ID', 'KR', 'JP', 'TH', 'US', 'PH', 'VN'];
+const countries = ['ALL', 'ID', 'KR', 'JP', 'TH', 'US', 'PH', 'VN', 'OTHER', 'UNKNOWN'];
+
+const report = (q: string) => parseFandomReport(sampleFandom(fandomParams(new URLSearchParams(q))!));
 
 describe('fictional investor scenario', () => {
-    const report = (q: string) => parseFandomReport(sampleFandom(fandomParams(new URLSearchParams(q))!));
     it('finds a member through their group and a group through its member', () => {
         expect(parseSubjects(sampleFandom({ type: 'search', query: '베이비' }))).toHaveLength(3);
         expect(
@@ -71,6 +72,17 @@ describe('fictional market chart', () => {
         expect(images.size).toBe(32);
     });
 
+    it('offers the same country options as a publication and answers each of them', () => {
+        const all = chart({});
+        expect([...all.available_countries].sort()).toEqual([...countries].sort());
+        for (const country of ['OTHER', 'UNKNOWN']) {
+            const market = chart({ country, entity: 'artist' });
+            expect(market.status).toBe('ready');
+            expect(market.series).toHaveLength(30);
+            const id = market.rankings[0].id;
+            expect(report(`id=${id}&entity=artist&country=${country}&days=30`).metrics.voters.value).toBe(market.rankings[0].value.value);
+        }
+    });
     it('groups the 90-day series into the published weeks', () => {
         const f = { country: 'ALL', days: 90, entity: 'artist', group_mode: 'direct', group_gender: 'all', metric: 'voters' } as const;
         const snapshot = parseChartSnapshot(sampleMarketChart(f), f);

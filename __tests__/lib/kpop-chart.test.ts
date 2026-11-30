@@ -98,6 +98,29 @@ describe('public chart boundary', () => {
     expect(() => parseChartSnapshot({ ...input, series: beyond }, weekly)).toThrow();
     expect(() => parseChartSnapshot({ ...input, series_granularity: 'month' }, weekly)).toThrow();
     expect(() => parseChartSnapshot({ ...input, series: [{ date: iso(90), days: 0, value: available(1) }] }, weekly)).toThrow();
+    // Weekly metadata must be complete: a missing or wrong length would turn a week into a single date.
+    const lengths = (days: unknown) => series.map(point => ({ ...point, days }));
+    for (const days of [undefined, null, 1, 2, 6, 7, '7']) expect(() => parseChartSnapshot({ ...input, series: lengths(days) }, weekly)).toThrow();
+    expect(() => parseChartSnapshot({ ...input, series: series.slice(1) }, weekly)).toThrow();
+    expect(() => parseChartSnapshot({ ...input, series: series.slice(0, 12) }, weekly)).toThrow();
+    expect(parseChartSnapshot({ ...input, series: [] }, weekly).series).toEqual([]);
+    for (const days of [7, 30] as const) {
+      const short = { ...filters, days };
+      expect(() => parseChartSnapshot({ ...fixture(), series_granularity: 'week', filters: short, period: { start: iso(days), end: '2026-11-25', days }, series: [] }, short)).toThrow();
+    }
+  });
+  it('still reads the daily 90-day series of an older publication, but not null lengths', () => {
+    const daily = { ...filters, days: 90 } as const;
+    const end = Date.parse('2026-11-25');
+    const iso = (days: number) => new Date(end - days * 86400000).toISOString().slice(0, 10);
+    const series = Array.from({ length: 90 }, (_, i) => ({ date: iso(90 - i), value: available(10) }));
+    const input = { ...fixture(), filters: daily, period: { start: iso(90), end: '2026-11-25', days: 90 }, series };
+    const parsed = parseChartSnapshot(input, daily);
+    expect(parsed.series_granularity).toBe('day');
+    expect(parsed.series).toHaveLength(90);
+    expect(parsed.series.every(point => point.days === 1)).toBe(true);
+    expect(() => parseChartSnapshot({ ...input, series: [{ ...series[0], days: null }] }, daily)).toThrow();
+    expect(() => parseChartSnapshot({ ...input, series_granularity: null }, daily)).toThrow();
   });
   it('routes only the exact chart host and preserves local/preview navigation', () => {
     expect(chartHostPath('chart.picnic.fan', '/ko', 'en')).toBe('/ko/charts');

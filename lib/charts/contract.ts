@@ -109,14 +109,18 @@ export function parseChartSnapshot(input: unknown, expected: ChartFilters): Char
     if (metricValue.status === 'suppressed') throw new Error('Suppressed ranking contains an identifier');
     return { id: row.id, name, image_url: catalogueImage(row.image_url), entity: row.entity as 'artist' | 'group', gender: row.gender as ChartGender, rank: row.rank as number | null, value: metricValue, growth_pct: cell(row.growth_pct, true) };
   });
-  const granularity = data.series_granularity ?? 'day';
-  if (granularity !== 'day' && granularity !== 'week') throw new Error('Unsupported chart series');
+  // A publication from before the weekly series has neither the granularity nor the point length. Null is not that case.
+  const granularity = data.series_granularity === undefined ? 'day' : data.series_granularity;
+  if (granularity !== 'day' && (granularity !== 'week' || expected.days !== 90)) throw new Error('Unsupported chart series');
   const series: ChartSnapshot['series'] = suppressAll || data.status === 'empty' ? [] : data.series.slice(0, 90).map(value => {
-    const row = record(value), day = date(row.date), days = row.days ?? 1;
-    if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < 1 || days > (granularity === 'week' ? 7 : 1)) throw new Error('Invalid chart point');
+    const row = record(value), day = date(row.date);
+    const days = granularity === 'day' ? 1 : day === start ? 6 : 7;
+    if (row.days !== days && !(row.days === undefined && data.series_granularity === undefined)) throw new Error('Invalid chart point');
     if (day < start || Date.parse(day) + days * DAY > Date.parse(end)) throw new Error('Chart point outside period');
     return { date: day, days, value: cell(row.value) };
   });
+  // The weeks are a complete partition of the period, so no point can stand for an unnamed range.
+  if (granularity === 'week' && series.length && (series[0].date !== start || series.reduce((sum, point) => sum + point.days, 0) !== expected.days)) throw new Error('Incomplete chart weeks');
   if (new Set(rankings.map(row => row.id)).size !== rankings.length || series.some((point, index) => index > 0 && Date.parse(point.date) < Date.parse(series[index - 1].date) + series[index - 1].days * DAY)) throw new Error('Duplicate or unordered chart rows');
   return { schema_version: 1, country_basis: countryBasis, status: data.status as ChartSnapshot['status'], published_at: published, refresh_due_at: due, period: { start, end, days: expected.days }, filters: { country: expected.country, entity: expected.entity, group_mode: expected.group_mode, group_gender: expected.group_gender, metric: expected.metric }, available_countries: Array.from(new Set(data.available_countries as string[])), available_days: Array.from(new Set(data.available_days as (7 | 30 | 90)[])), summary: cleanSummary, rankings, series_granularity: granularity, series };
 }

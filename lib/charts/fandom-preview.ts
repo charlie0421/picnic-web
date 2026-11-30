@@ -12,7 +12,11 @@ export function isChartPreviewEnabled() {
 }
 
 const markets = ['ID', 'KR', 'JP', 'TH', 'US', 'PH', 'VN'] as const;
-type Market = (typeof markets)[number];
+/** Fixed audience weight of the options that a publication always has: small countries together, and no country. */
+const combined = { OTHER: 6, UNKNOWN: 3 } as const;
+type NamedMarket = (typeof markets)[number];
+type Market = NamedMarket | keyof typeof combined;
+const allMarkets: readonly Market[] = [...markets, 'OTHER', 'UNKNOWN'];
 /** Relative audience weight per market, in the order of `markets`. */
 type Shares = readonly number[];
 interface Profile {
@@ -30,7 +34,7 @@ interface Profile {
 }
 type Names = Record<string, string>;
 // id, names, CDN key, share of the group's daily voters, trend change, market with an extra following
-type MemberRow = [number, Names, string, number, number, Market];
+type MemberRow = [number, Names, string, number, number, NamedMarket];
 // id, names, CDN key, gender, daily, trend, shares, votes per daily voter, purchaser share, members
 type GroupRow = [number, Names, string, Exclude<ChartGender, null>, number, number, Shares, number, number, MemberRow[]];
 // Real catalog entries (public.artist and public.artist_group: id, name, image) with invented numbers.
@@ -85,7 +89,7 @@ const soloRows: [number, Names, string, number, number, Shares, number, number][
     [3901, both('그윈 도라도', 'GWYN DORADO'), 'artist/f1b08459-1817-479e-8d2a-179f38100b56.png', 230, 0.012, [10, 8, 6, 8, 18, 42, 8], 5.4, 0.12],
 ];
 const cdn = (key: string) => `https://cdn.picnic.fan/picnic/${key}`;
-const boosted = (shares: Shares, market: Market) => shares.map((w, i) => (markets[i] === market ? w + 14 : w));
+const boosted = (shares: Shares, market: NamedMarket) => shares.map((w, i) => (markets[i] === market ? w + 14 : w));
 const groups: Profile[] = groupRows.map(([id, name, image, gender, daily, trend, shares, votesPerVoter, buyRate, members]) => ({
     subject: { entity: 'group', id: String(id), name, group_name: null },
     gender,
@@ -141,14 +145,15 @@ function dailyActivity(p: Profile, market: Market, daysAgo: number, mode: Detail
         return { voters: 0.86 * sum(parts.map((x) => x.voters)), votes: sum(parts.map((x) => x.votes)) };
     }
     const seed = Number(p.subject.id);
-    const share = p.shares[markets.indexOf(market)] / sum([...p.shares]);
+    const weight = market === 'OTHER' || market === 'UNKNOWN' ? combined[market] : p.shares[markets.indexOf(market)];
+    const share = weight / sum([...p.shares]);
     const voters = p.daily * Math.exp(-p.trend * daysAgo) * share * (1 + 0.12 * Math.sin(daysAgo * 0.79 + seed));
     return { voters, votes: voters * p.votesPerVoter * (1 + 0.15 * Math.cos(daysAgo * 1.3 + seed)) };
 }
 
 /** Totals for a window that ends `offset` days before the end of the period. */
 function measure(p: Profile, f: Pick<DetailOptions, 'country' | 'days' | 'mode'>, offset = 0) {
-    const selected = markets.filter((m) => f.country === 'ALL' || f.country === m);
+    const selected = allMarkets.filter((m) => f.country === 'ALL' || f.country === m);
     if (!selected.length) return null;
     const points = Array.from({ length: f.days }, (_, i) => {
         const daysAgo = offset + f.days - 1 - i;
@@ -313,7 +318,7 @@ export function sampleMarketChart(filters: ChartFilters): ChartSnapshot {
         filters: selection,
         published_at: new Date(end).toISOString(),
         refresh_due_at: null,
-        available_countries: ['ALL', ...markets],
+        available_countries: ['ALL', ...allMarkets],
         available_days: [7, 30, 90],
         summary: {
             voters: n(total('voters')),

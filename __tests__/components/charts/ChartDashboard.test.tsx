@@ -100,7 +100,13 @@ describe('public chart experience', () => {
     expect(screen.getByText(copy.weeklyNote)).toBeInTheDocument();
     expect(screen.queryByText(copy.dailyNote)).toBeNull();
     const table = screen.getByRole('region', { name: copy.trendTable, hidden: true });
-    expect(within(table).getAllByRole('rowheader', { hidden: true })[0].textContent).toContain('–');
+    const day = (value: string) => new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value));
+    const labels = within(table).getAllByRole('rowheader', { hidden: true }).map(cell => cell.textContent);
+    expect(labels[0]).toBe(`${day(iso(90))} – ${day(iso(85))}`);
+    expect(labels[1]).toBe(`${day(iso(84))} – ${day(iso(78))}`);
+    expect(labels[12]).toBe(`${day(iso(7))} – ${day(iso(1))}`);
+    const axis = Array.from(container.querySelectorAll('svg[role="img"] text')).map(node => node.textContent);
+    expect(axis.slice(-2)).toEqual([iso(90), iso(1)]);
   });
   it('names the combined country and explains it when it is selected', async () => {
     const base = { ...fixture(), available_countries: ['ALL', 'KR', 'OTHER', 'UNKNOWN'] };
