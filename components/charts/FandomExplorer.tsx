@@ -278,7 +278,8 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                         onChange={(e) => navigate({ country: e.target.value })}
                                     >
                                         {['ALL', 'OTHER', 'UNKNOWN', ...isoCountries].map((x) => (
-                                            <option key={x} value={x}>
+                                            // The browser can name a territory differently from Node, or lack the locale (my, tl) and name all of them differently.
+                                            <option key={x} value={x} suppressHydrationWarning>
                                                 {market(x)}
                                             </option>
                                         ))}

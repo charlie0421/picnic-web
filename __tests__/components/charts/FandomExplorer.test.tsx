@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import FandomExplorer from '@/components/charts/FandomExplorer';
 import en from '@/public/locales/en.json';
 
@@ -56,5 +58,23 @@ it.each(cases)('names the combined country and shows votes only to a company ($l
         expect(votes).toHaveLength(2);
         expect(screen.getByText(new Intl.NumberFormat(locale).format(34560))).toBeInTheDocument();
     } else expect(votes).toHaveLength(0);
+    search = new URLSearchParams();
+});
+
+it('hydrates without a mismatch when the browser names a country differently from the server', async () => {
+    search = new URLSearchParams({ id: '11', entity: 'artist', country: 'ALL', days: '30', mode: 'direct' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+    const page = <FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={false} />;
+    const names = vi.spyOn(Intl.DisplayNames.prototype, 'of').mockImplementation((code) => `server ${code}`);
+    const root = document.createElement('div');
+    root.innerHTML = renderToString(page);
+    names.mockRestore();
+    expect(root.innerHTML).toContain('server HK');
+    document.body.append(root);
+    const mismatch = vi.fn();
+    const client = await act(async () => hydrateRoot(root, page, { onRecoverableError: mismatch }));
+    expect(mismatch).not.toHaveBeenCalled();
+    await act(async () => client.unmount());
+    root.remove();
     search = new URLSearchParams();
 });
