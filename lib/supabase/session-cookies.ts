@@ -241,7 +241,7 @@ export function planSessionCookies(
 ): { cookies: CookieWrite[]; expireShared: string[] } {
   const shared = sharedCookieDomain(host) !== null;
   const secured: CookieOptions = secure && shared ? { secure: true } : {};
-  const asWritten = writes.map((write) => ({ ...write, options: { ...hostOnly(write.options ?? DEFAULT_OPTIONS), ...secured } }));
+  const asWritten = writes.map((write) => ({ ...write, options: { ...hostOnly(write.options ?? {}), ...secured } }));
   const cookies = asWritten.filter((write) => !isSessionCookie(write.name));
   const expireShared = new Set(cookies.filter((write) => isVerifierCookie(write.name)).map((write) => write.name));
   const sessionWrites = asWritten.filter((write) => isSessionCookie(write.name));

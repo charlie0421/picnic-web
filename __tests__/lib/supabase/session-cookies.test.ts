@@ -302,6 +302,15 @@ describe('createSessionCookieStore', () => {
     expect(res.headers.getSetCookie().join()).not.toContain('sb-other');
   });
 
+  it.each(['localhost:3000', 'picnic-web-git-x.vercel.app'])('on %s a verifier is removed host-only', (host) => {
+    const store = createSessionCookieStore(`${VERIFIER_KEY}=${encoded('v')}`, host);
+    store.cookies.setAll([{ name: VERIFIER_KEY, value: '', options: { path: '/', maxAge: 0 } }]);
+    const res = response();
+    store.applyTo(res);
+    expect(res.named.get(VERIFIER_KEY)).toMatchObject({ value: '', maxAge: 0 });
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
   it('clears only the session of its own project', () => {
     const store = createSessionCookieStore(`${header(longNewer)}; sb-other-auth-token=${encoded(older)}`, 'www.picnic.fan');
     store.cookies.setAll([{ name: STORAGE_KEY, value: 'just-written', options }]);
