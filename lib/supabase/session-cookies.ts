@@ -206,7 +206,7 @@ export function planSessionCookies(
     if (write.value) final.set(write.name, write.value);
     else final.delete(write.name);
   }
-  const liveOptions = sessionWrites.find((write) => write.value)?.options ?? { ...DEFAULT_OPTIONS, ...secured };
+  const liveOptions = sessionWrites.find((write) => write.value)?.options ?? DEFAULT_OPTIONS;
   const names = new Set([...Array.from(session.names).filter(mine), ...sessionWrites.map((write) => write.name)]);
   names.forEach((name) => {
     expireShared.add(name);

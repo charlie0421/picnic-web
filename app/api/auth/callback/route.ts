@@ -84,7 +84,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
       host.startsWith('127.') ||
       host.endsWith('.local');
     const secure = canonicalUrl.protocol === 'https:' && !isLocal;
-    const cookieDefaults = { path: '/', sameSite: 'lax' as const, ...(secure ? { secure: true } : {}) };
+    const cookieDefaults = { path: '/', sameSite: 'lax' as const };
 
     // Always redirect to the configured canonical origin when available.
     const redirectResponse = NextResponse.redirect(nextUrl);

@@ -45,6 +45,20 @@ describe('resolveSessionCookies', () => {
     for (const text of [header(a0, b0, b1, a1), header(b0, a0, a1, b1), header(a0, a1, b1, b0)]) expect(picked(text)).toBe('long-newer');
   });
 
+  it('finds the newest session when its chunks stand at different places and no whole copy is readable', () => {
+    const plain = cookiePairs(session('plain-old', now + 100, { padding: 4000 }));
+    // 배열로 싸면 두 사본의 조각을 이어도 JSON 이 성립하지 않는다
+    const wrapped = session('plain-new', now + 3000);
+    const longer = cookiePairs({ ...wrapped, user: { ...wrapped.user, padding: ['x'.repeat(4000)] } });
+    const values = resolve(header(longer[0], plain[0], plain[1], longer[1])).values;
+    expect(longer.every(([name, value]) => values.get(name) === value)).toBe(true);
+  });
+
+  it('looks at the last copies, and at a bounded number of them', () => {
+    const planted = Array.from({ length: 30 }, (_, i) => cookiePairs(session(`planted-${i}`, now + 9000 + i, { padding: 4000 }))).flat();
+    expect(picked(header(...planted, ...cookiePairs(longOlder), ...cookiePairs(longNewer), ...cookiePairs(longOlder), ...cookiePairs(longOlder)))).toBe('long-newer');
+  });
+
   it('finds the newest whole copy among seven duplicated chunks, wherever it stands', () => {
     const oldPairs = cookiePairs(session('seven-old', now + 100, { padding: 15000 }));
     const newPairs = cookiePairs(session('seven-new', now + 3000, { padding: 15000 }));
@@ -115,6 +129,8 @@ describe('resolveSessionCookies', () => {
     const many = Array.from({ length: 40 }, (_, i) => [[`${STORAGE_KEY}.0`, `a${i}`], [`${STORAGE_KEY}.1`, `b${i}`], [`${STORAGE_KEY}.2`, `c${i}`]] as [string, string][]).flat();
     const started = performance.now();
     resolve(header(...many));
+    const deep = Array.from({ length: 12 }, (_, i) => Array.from({ length: 4 }, (_x, c) => [`${STORAGE_KEY}.${i}`, `${c}`] as [string, string])).flat();
+    resolve(header(...deep));
     expect(performance.now() - started).toBeLessThan(200);
   });
 });
@@ -198,6 +214,7 @@ describe('createSessionCookieStore', () => {
       store.cookies.setAll([{ name: `${STORAGE_KEY}.0`, value: 'changed', options }]);
       const res = response();
       store.applyTo(res);
+      expect(res.named.size).toBe(host === 'www.picnic.fan' ? 2 : 1);
       for (const cookie of res.named.values()) expect((cookie as { secure?: boolean }).secure).toBe(secure);
     }
   });

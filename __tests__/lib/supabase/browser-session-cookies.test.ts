@@ -159,6 +159,48 @@ describe('browser session cookies', () => {
     expect(hostOnlyAfterDroppingShared()).toContain(VERIFIER_KEY);
   });
 
+  it('keeps what it can when neither copy is readable alone', () => {
+    const [first, second] = cookiePairs(session('split', nowSeconds() + 3600, { padding: 4000 }));
+    document.cookie = `${STORAGE_KEY}=base64-damaged; Path=/; Max-Age=1000`;
+    document.cookie = `${first[0]}=${first[1]}; Path=/; Max-Age=1000`;
+    document.cookie = `${second[0]}=${second[1]}; Path=/; Max-Age=1000; Domain=.picnic.fan`;
+    createBrowserSessionCookies(document, window.location);
+    expect(hostOnlyAfterDroppingShared()).toEqual([first[0], second[0]]);
+    expect(document.cookie).toContain(second[1]);
+  });
+
+  it('removes the leftover chunks of its own copy', () => {
+    put(session('longer', nowSeconds() - 600, { padding: 7000 }), 'host');
+    put(session('current', nowSeconds() + 3600, { padding: 4000 }), 'host');
+    createBrowserSessionCookies(document, window.location);
+    expect(names()).toEqual([`${STORAGE_KEY}.0`, `${STORAGE_KEY}.1`]);
+  });
+
+  it('moves a short shared session over a longer old host-only one', () => {
+    put(session('old', nowSeconds() - 600, { padding: 7000 }), 'host');
+    put(session('current', nowSeconds() + 3600), 'shared');
+    createBrowserSessionCookies(document, window.location);
+    expect(names()).toEqual([STORAGE_KEY]);
+    expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
+  });
+
+  it('does not rewrite its own copy when only the other scope was stale', () => {
+    put(session('stale', nowSeconds() - 600), 'shared');
+    put(session('current', nowSeconds() + 3600), 'host');
+    const written: string[] = [];
+    const doc = { get cookie() { return document.cookie; }, set cookie(line: string) { written.push(line); document.cookie = line; } } as Document;
+    createBrowserSessionCookies(doc, window.location);
+    expect(written).toEqual([`${STORAGE_KEY}=; Path=/; Domain=.picnic.fan; Max-Age=0; SameSite=Lax`]);
+  });
+
+  it('touches nothing on another host', () => {
+    put(session('a', nowSeconds() - 600), 'shared');
+    put(session('b', nowSeconds() + 3600), 'host');
+    const before = document.cookie;
+    createBrowserSessionCookies(document, { ...window.location, hostname: 'picnic-web-git-x.vercel.app', protocol: 'https:' } as Location);
+    expect(document.cookie).toBe(before);
+  });
+
   it('leaves other cookies alone', () => {
     document.cookie = 'locale=ko; Path=/';
     put(session('stale', nowSeconds() - 600), 'shared');

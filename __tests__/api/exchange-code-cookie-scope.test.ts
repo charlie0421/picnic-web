@@ -45,6 +45,7 @@ describe('POST /api/auth/exchange-code session cookie scope', () => {
     expect(browser.scopes().every((scope) => scope.endsWith('@host'))).toBe(true);
     expect(browser.scopes(/verifier/)).toEqual([]);
     expect(browser.hostSession()?.refresh_token).toBe('login-1');
+    expect(response.headers.getSetCookie().filter((line) => line.includes('=base64-')).every((line) => /; Secure/i.test(line))).toBe(true);
   });
 
   it.each([204, 500])('a withdrawn account keeps no session (logout %s)', async (logoutStatus) => {

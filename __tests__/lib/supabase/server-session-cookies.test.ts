@@ -96,6 +96,15 @@ describe('createSupabaseServerClient session cookies', () => {
     expect(server.refreshed).toEqual([]);
   });
 
+  it('does not bring back a session that this request removed', async () => {
+    const browser = new Browser();
+    browser.put(session('old', nowSeconds() + 3600, { padding: 4000 }), 'host');
+    request(browser);
+    for (const name of [`${STORAGE_KEY}.0`, `${STORAGE_KEY}.1`]) store.set({ name, value: '', maxAge: 0, path: '/' });
+    const { data } = await (await createSupabaseServerClient()).auth.getSession();
+    expect(data.session).toBeNull();
+  });
+
   it('reads a session of more than five chunks', async () => {
     const browser = new Browser();
     browser.put(session('six', nowSeconds() + 3600, { padding: 13000 }), 'host');
@@ -135,6 +144,15 @@ describe('createSupabaseServerClient session cookies', () => {
     readOnly = true;
     const { data } = await (await createSupabaseServerClient()).auth.getSession();
     expect(data.session?.refresh_token).toBe('current');
+  });
+
+  it('a Server Component that has to refresh keeps working although it cannot write', async () => {
+    const browser = new Browser();
+    browser.put(session('current', nowSeconds() - 60), 'host');
+    request(browser);
+    readOnly = true;
+    const { data } = await (await createSupabaseServerClient()).auth.getSession();
+    expect(data.session?.refresh_token).toBe('rotated-1');
   });
 
   it('a login started on the server writes its verifier host-only', async () => {
