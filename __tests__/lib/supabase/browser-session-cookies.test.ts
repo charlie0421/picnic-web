@@ -153,8 +153,10 @@ describe('browser session cookies', () => {
     put(session('current', nowSeconds() + 3600), 'host');
     document.cookie = `sb-other-auth-token=${encoded(session('other', nowSeconds() - 900))}; Path=/; Max-Age=1000; Domain=.picnic.fan`;
     createBrowserSessionCookies(document, window.location);
-    expect(stored('sb-other-auth-token')).toHaveLength(1);
     expect(stored(STORAGE_KEY)).toHaveLength(1);
+    expect(stored('sb-other-auth-token')).toHaveLength(1);
+    // 다른 프로젝트의 쿠키는 있던 범위에 그대로 있다
+    expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
   });
 
   it('cleans two projects at once', () => {
@@ -214,9 +216,14 @@ describe('browser session cookies', () => {
 
   it('the code exchange removes its verifier', async () => {
     document.cookie = `${VERIFIER_KEY}=${encoded('login-in-progress')}; Path=/; Max-Age=1000`;
-    await client().auth.exchangeCodeForSession('oauth-code');
+    const supabase = client();
+    await supabase.auth.exchangeCodeForSession('oauth-code');
     expect(server.exchanged).toBe(1);
     expect(names()).toEqual([STORAGE_KEY]);
+    // 교환이 끝나면 다시 지우지 못한다
+    document.cookie = `${VERIFIER_KEY}=${encoded('another-tab')}; Path=/; Max-Age=1000`;
+    await supabase.auth.signOut({ scope: 'local' });
+    expect(names()).toEqual([VERIFIER_KEY]);
   });
 
   it('keeps the session across a browser restart after the cleanup', () => {
@@ -275,7 +282,10 @@ describe('browser session cookies', () => {
     put(session('a', nowSeconds() - 600), 'shared');
     put(session('b', nowSeconds() + 3600), 'host');
     const before = document.cookie;
-    createBrowserSessionCookies(document, { ...window.location, hostname: 'picnic-web-git-x.vercel.app', protocol: 'https:' } as Location);
+    const written: string[] = [];
+    const doc = { get cookie() { return document.cookie; }, set cookie(line: string) { written.push(line); } } as Document;
+    createBrowserSessionCookies(doc, { hostname: 'picnic-web-git-x.vercel.app', protocol: 'https:' } as Location);
+    expect(written).toEqual([]);
     expect(document.cookie).toBe(before);
   });
 

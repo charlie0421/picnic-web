@@ -34,11 +34,12 @@ export function session(refreshToken: string, expiresAt: number, options: { padd
     base64url('signature'),
   ].join('.');
   return {
+    // GoTrue 응답의 순서다. 자격 정보가 user 앞에 온다.
     access_token: jwt,
-    refresh_token: refreshToken,
     token_type: 'bearer',
     expires_in: 3600,
     expires_at: expiresAt,
+    refresh_token: refreshToken,
     // padding 은 세션을 3180자보다 길게 만들어 조각 쿠키(.0, .1, …)로 나뉘게 한다.
     user: { id, aud: 'authenticated', role: 'authenticated', email: 'user@example.test', padding: 'x'.repeat(options.padding ?? 0), user_metadata: metadata },
   };

@@ -70,8 +70,9 @@ export function parseCookiePairs(header: string | null | undefined): CookiePair[
   return pairs;
 }
 
-type Credentials = { expiry: number; refreshToken: string };
-type Session = Credentials & {
+type Session = {
+  expiry: number;
+  refreshToken: string;
   /** 사용자 정보가 access token 이 말하는 것과 같다. 다른 계정의 뒷조각이 이어졌는지 알아보는 데만 쓴다. */
   consistent: boolean;
 };
@@ -105,28 +106,24 @@ function readSession(text: string): Session | null {
 }
 
 /**
- * 첫 조각 하나에 자격 정보(access token, 만료 시각, refresh token)가 **온전히** 들어 있으면 돌려준다.
+ * 첫 조각 하나에 자격 정보(access token, 만료 시각, refresh token)가 **온전히** 들어 있는가.
  * GoTrue 의 응답은 이 값들이 `user` 앞에 온다. 사용자가 정하는 글자 안의 따옴표는 JSON 에서 `\"` 라 여기에 걸리지 않는다.
  */
-function readHead(text: string): Credentials | null {
+function holdsCredentials(text: string): boolean {
   const head = decodeValue(text);
-  const expiry = /"expires_at":(\d+)[,}]/.exec(head);
-  const refreshToken = /"refresh_token":"([^"\\]+)"/.exec(head);
-  return /"access_token":"[^"\\]+"/.test(head) && expiry && refreshToken
-    ? { expiry: Number(expiry[1]), refreshToken: refreshToken[1] }
-    : null;
+  return /"access_token":"[^"\\]+"/.test(head) && /"expires_at":\d+[,}]/.test(head) && /"refresh_token":"[^"\\]+"/.test(head);
 }
 
 /**
  * 첫 조각 뒤에 이어 온전한 세션이 되는 뒷조각을 찾는다. 같은 번째끼리 이은 것을 먼저 본다.
  * 여럿이면 사용자 정보가 access token 과 같은 것을 고른다 — 다른 계정의 뒷조각이 이어질 수 있다.
  */
-function completeChunks(chunks: CookiePair[][], copy: number, head: Credentials | null): { pairs: CookiePair[]; session: Session } | null {
+function completeChunks(chunks: CookiePair[][], copy: number): { pairs: CookiePair[]; session: Session } | null {
   let found: { pairs: CookiePair[]; session: Session } | null = null;
   /** 더 볼 것이 없으면 true */
   const consider = (pairs: CookiePair[]): boolean => {
     const session = readSession(pairs.map((pair) => pair.value).join(''));
-    if (!session || (head && (session.expiry !== head.expiry || session.refreshToken !== head.refreshToken))) return false;
+    if (!session) return false;
     if (!found || session.consistent) found = { pairs, session };
     return session.consistent;
   };
@@ -158,8 +155,8 @@ function completeChunks(chunks: CookiePair[][], copy: number, head: Credentials 
  * 갱신은 만료 90초 전에만 하므로 한 세션이 같은 초에 두 번 갱신되는 일은 없다. 동시에 갱신하면 GoTrue 는 같은 토큰을 준다.
  */
 function pickSession(base: string, copies: Map<string, CookiePair[]>): { pairs: CookiePair[]; tied: boolean } | null {
-  let best: { pairs: CookiePair[]; tied: boolean; session: Credentials } | null = null;
-  const consider = (pairs: CookiePair[], session: Credentials) => {
+  let best: { pairs: CookiePair[]; tied: boolean; session: Session } | null = null;
+  const consider = (pairs: CookiePair[], session: Session) => {
     if (!best || session.expiry > best.session.expiry) best = { pairs, session, tied: false };
     else if (session.expiry === best.session.expiry) {
       best = { pairs, session, tied: best.tied || session.refreshToken !== best.session.refreshToken };
@@ -176,9 +173,8 @@ function pickSession(base: string, copies: Map<string, CookiePair[]>): { pairs: 
   }
   const single = chunks.every((chunk) => chunk.length === 1);
   (chunks[0] ?? []).forEach((first, copy) => {
-    const head = readHead(first.value);
-    if (!head && !single) return;
-    const complete = completeChunks(chunks, copy, head);
+    if (!single && !holdsCredentials(first.value)) return;
+    const complete = completeChunks(chunks, copy);
     if (complete) consider(complete.pairs, complete.session);
   });
   return best;

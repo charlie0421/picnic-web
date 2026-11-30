@@ -19,6 +19,10 @@ const picked = (text: string) => {
   return joined ? JSON.parse(Buffer.from(joined.replace(/^base64-/, ''), 'base64url').toString('utf8')).refresh_token : null;
 };
 
+/** 사용자 정보가 access token 과 같은가 */
+const readable = (value: FixtureSession) =>
+  JSON.stringify(JSON.parse(Buffer.from(value.access_token.split('.')[1], 'base64url').toString('utf8')).user_metadata) === JSON.stringify(value.user.user_metadata);
+
 const now = nowSeconds();
 const older = session('older', now + 100);
 const newer = session('newer', now + 3000);
@@ -129,21 +133,32 @@ describe('resolveSessionCookies', () => {
       expect([result.values.size, result.stale, result.repairable]).toEqual([0, true, []]);
     }
     expect(picked(header(...b))).toBe('b');
+    expect(picked(header(...b, [`${STORAGE_KEY}.${b.length}`, 'leftover']))).toBe('b');
   });
 
   it('the credentials may end exactly at the end of the first chunk, not after it', () => {
     let safe = 0;
-    for (let claims = 1300; claims < 1800; claims += 7) {
+    for (let claims = 1300; claims < 1800; claims += 1) {
       const a = session('refresh-a', now + 100, { padding: 4000, claims });
       const b = session('refresh-b', now + 3000, { padding: 4000, claims });
-      const result = resolve(header(a, b));
-      const token = picked(header(a, b));
+      const [x, y] = [cookiePairs(a), cookiePairs(b)];
+      const crossed = header(x[0], y[0], ...y.slice(1).flatMap((pair, i) => [pair, x[i + 1]]));
+      const result = resolve(crossed);
+      const token = picked(crossed);
       expect([null, 'refresh-b']).toContain(token);
       if (token) safe += 1;
       expect(result.repairable.length).toBe(token ? 1 : 0);
     }
     expect(safe).toBeGreaterThan(0);
-    expect(safe).toBeLessThan(72);
+    expect(safe).toBeLessThan(500);
+  });
+
+  it('does not trust a first chunk that leaves the time to another chunk', () => {
+    const late = (value: FixtureSession) => { const { expires_at, ...rest } = value; return cookiePairs({ ...rest, expires_at } as FixtureSession); };
+    const a = late(session('late-a', now + 100, { padding: 4000 }));
+    const b = late(session('late-b', now + 3000, { padding: 4000 }));
+    expect(resolve(header(a[0], b[0], b[1], a[1])).values.size).toBe(0);
+    expect(picked(header(...b))).toBe('late-b');
   });
 
   it.each([['in order', false], ['crossed', true]])('keeps the account of the token together with it, chunks %s', (_label, crossed) => {
@@ -156,13 +171,16 @@ describe('resolveSessionCookies', () => {
   it('keeps a session whose user was edited after the token was issued', () => {
     const edited = session('edited', now + 3000, { padding: 4000 });
     edited.user = { ...edited.user, user_metadata: { name: 'changed later' } };
+    expect(readable(edited)).toBe(false);
     expect(picked(header(edited))).toBe('edited');
     expect(picked(header(longOlder, edited))).toBe('edited');
+    expect(picked(header(older, edited))).toBe('edited');
   });
 
   it('does not guess between two tokens of the same second, and does not mind two copies of one token', () => {
     const tied = resolve(header(session('one', now + 100), session('two', now + 100)));
     expect([tied.stale, tied.repairable, tied.values.size]).toEqual([true, [], 1]);
+    expect(resolve(header(session('one', now + 100), session('two', now + 100), session('two', now + 100))).repairable).toEqual([]);
     const same = resolve(header(session('one', now + 100), session('one', now + 100)));
     expect(same.repairable).toEqual([STORAGE_KEY]);
     const third = resolve(header(session('one', now + 100), session('two', now + 100), session('three', now + 200)));
@@ -202,6 +220,8 @@ describe('resolveSessionCookies', () => {
     resolve(header(...many));
     const deep = Array.from({ length: 12 }, (_, i) => Array.from({ length: 4 }, (_x, c) => [`${STORAGE_KEY}.${i}`, `${c}`] as [string, string])).flat();
     resolve(header(...deep));
+    const head = cookiePairs(longNewer)[0];
+    resolve(header(...Array.from({ length: 4 }, () => head), ...Array.from({ length: 11 }, (_, i) => Array.from({ length: 4 }, (_x, c) => [`${STORAGE_KEY}.${i + 1}`, `${c}`] as [string, string])).flat()));
     expect(performance.now() - started).toBeLessThan(200);
   });
 });

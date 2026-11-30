@@ -90,7 +90,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
     const redirectResponse = NextResponse.redirect(nextUrl);
 
     // 로그인 쿠키는 호스트 전용으로 쓰고 예전 `.picnic.fan` 사본을 만료시킨다(lib/supabase/session-cookies.ts).
-    const sessionCookies = createSessionCookieStore(requestHeaders.get('cookie'), host, { hideSession: true, secure });
+    const sessionCookies = createSessionCookieStore(requestHeaders.get('cookie'), host, { hideSession: true });
     const supabase = createServerClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
