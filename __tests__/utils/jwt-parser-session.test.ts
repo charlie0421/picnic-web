@@ -51,9 +51,11 @@ describe('the instant user is the user of the SDK', () => {
     expect(await sdkUser()).toBe(A);
   });
 
-  it('reads a renewal that stopped after its staged cookie', async () => {
-    document.cookie = `${STORAGE_KEY}-staged=${encoded(session('staged', nowSeconds() + 600, { userId: B }))}; Path=/; Max-Age=1000`;
-    expect(getInstantUserFromCookies()?.id).toBe(B);
+  it.each([['no rest', null], ['the rest of another account', A]])('reads a first chunk with %s as the account of its token', async (_label, rest) => {
+    const [first] = cookiePairs(session('b', nowSeconds() + 3600, { padding: 4000, userId: B, name: 'B' }));
+    document.cookie = `${first[0]}=${first[1]}; Path=/; Max-Age=1000`;
+    if (rest) document.cookie = `${STORAGE_KEY}.1=${cookiePairs(session('a', nowSeconds() + 600, { padding: 4000, userId: rest, name: 'A' }))[1][1]}; Path=/; Max-Age=1000`;
+    expect(getInstantUserFromCookies()).toMatchObject({ id: B, user_metadata: { name: 'B' } });
     expect(await sdkUser()).toBe(B);
   });
 

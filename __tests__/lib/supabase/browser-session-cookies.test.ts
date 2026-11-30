@@ -27,6 +27,24 @@ const clear = () => {
 /** 쓰기를 하나씩 엿보는 document */
 const spy = (onWrite: (line: string) => void) => ({ get cookie() { return document.cookie; }, set cookie(line: string) { document.cookie = line; onWrite(line); } }) as Document;
 
+/** 뒷조각이 닫는 괄호뿐인 세션의 조각 둘. 글자 안에서 끝나는 첫 조각 뒤에는 이어지지 않는다. */
+const closing = (name: string, expiry: number): [string, string][] => {
+  for (let padding = 1500; padding < 2400; padding += 1) {
+    const value = session(name, expiry, { padding });
+    const { padding: text, ...user } = value.user;
+    const pairs = cookiePairs({ ...value, user: { ...user, padding: text, last: {} } });
+    if (pairs.length === 2 && pairs[1][1].length < 6) return pairs;
+  }
+  throw new Error('no such padding');
+};
+const joins = (...parts: string[]) => { try { JSON.parse(Buffer.from(parts.join('').slice(7), 'base64url').toString('utf8')); return true; } catch { return false; } };
+const refreshTokenNow = () => {
+  const values = resolveSessionCookies(parseCookiePairs(document.cookie)).values;
+  let text = values.get(STORAGE_KEY) ?? '';
+  for (let i = 0; values.has(`${STORAGE_KEY}.${i}`); i += 1) text += values.get(`${STORAGE_KEY}.${i}`);
+  return text ? JSON.parse(Buffer.from(text.slice(7), 'base64url').toString('utf8')).refresh_token : null;
+};
+
 let server: AuthServer;
 const client = () => {
   const { getAll, setAll, guardFlows } = createBrowserSessionCookies(document, window.location);
@@ -169,43 +187,70 @@ describe('browser session cookies: reading and renewing', () => {
   for (const currentScope of ['host', 'shared'] as const) {
     it(`a new first chunk that no old chunk completes never exposes the older copy (current is ${currentScope})`, () => {
       // 옛 두 사본의 뒷조각은 닫는 괄호뿐이고, 새 세션의 첫 조각은 글자 안에서 끝난다
-      const closing = (name: string, expiry: number) => {
-        for (let padding = 1500; padding < 2400; padding += 1) {
-          const value = session(name, expiry, { padding });
-          const { padding: text, ...user } = value.user;
-          const pairs = cookiePairs({ ...value, user: { ...user, padding: text, last: {} } });
-          if (pairs.length === 2 && pairs[1][1].length < 6) return pairs;
-        }
-        throw new Error('no such padding');
-      };
       const [stale, current] = [closing('stale', nowSeconds() - 600), closing('current', nowSeconds() - 60)];
       const renewed = session('renewed', nowSeconds() + 3600, { padding: 4000 });
       const keep = cookiePairs(renewed);
       for (const [name, value] of stale) set(name, value, currentScope === 'host' ? 'shared' : 'host');
       for (const [name, value] of current) set(name, value, currentScope);
-      expect(accessTokenOf(resolveSessionCookies(parseCookiePairs([`${keep[0][0]}=${keep[0][1]}`, `${stale[1][0]}=${stale[1][1]}`].join('; '))), STORAGE_KEY)).toBeNull();
+      expect([joins(keep[0][1], stale[1][1]), joins(keep[0][1], current[1][1])]).toEqual([false, false]);
       const tokens: (string | null)[] = [];
       const { setAll } = createBrowserSessionCookies(spy(() => tokens.push(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY))), window.location);
       setAll(keep.map(([name, value]) => ({ name, value, options: { path: '/' } })));
       expect(tokens.every((token) => token === renewed.access_token)).toBe(true);
-      expect(tokens.length).toBeGreaterThan(keep.length);
+      expect(tokens.length).toBeGreaterThanOrEqual(keep.length);
       expect(hostOnlyAfterDroppingShared()).toEqual(keep.map(([name]) => name));
     });
   }
 
-  const STAGED = `${STORAGE_KEY}-staged`;
-
-  it('leaves no staged cookie behind and stages nothing for one cookie, a verifier or a sign-out', () => {
+  it('writes only the session itself', () => {
     const written: string[] = [];
     const { setAll } = createBrowserSessionCookies(spy((line) => written.push(line.split('=')[0])), window.location);
-    setAll([{ name: STORAGE_KEY, value: encoded(session('one', nowSeconds() + 3600)), options: { path: '/' } }]);
-    setAll([{ name: VERIFIER_KEY, value: 'v', options: { path: '/' } }]);
-    setAll([{ name: STORAGE_KEY, value: '', options: { path: '/', maxAge: 0 } }]);
-    expect(written).not.toContain(STAGED);
-    setAll(cookiePairs(session('two', nowSeconds() + 3600, { padding: 4000 })).map(([name, value]) => ({ name, value, options: { path: '/' } })));
-    expect(written.filter((name) => name === STAGED)).toHaveLength(2);
-    expect(names()).not.toContain(STAGED);
+    const two = cookiePairs(session('two', nowSeconds() + 3600, { padding: 4000 }));
+    setAll(two.map(([name, value]) => ({ name, value, options: { path: '/' } })));
+    expect(written).toEqual([...two, ...two].map(([name]) => name));
   });
+
+  // 갱신(한 조각씩)과 다른 탭의 콜백 응답(한꺼번에)이 어떤 순서로 겹쳐도 세션 하나가 온전히 읽힌다
+  const at = { old: nowSeconds() - 600, current: nowSeconds() - 60, renewed: nowSeconds() + 3600, login: nowSeconds() + 3700 };
+  const shapes: Record<string, (name: string, expiry: number) => [string, string][]> = {
+    'one cookie': (name, expiry) => cookiePairs(session(name, expiry)),
+    'two chunks': (name, expiry) => cookiePairs(session(name, expiry, { padding: 4000 })),
+    'a closing tail': closing,
+    'three chunks': (name, expiry) => cookiePairs(session(name, expiry, { padding: 7000 })),
+  };
+  for (const [renewalShape, renewal] of Object.entries(shapes)) for (const [loginShape, login] of Object.entries(shapes)) for (const oldShared of [null, 'one cookie', 'two chunks', 'a closing tail']) {
+    it(`a renewal (${renewalShape}) and a login in another tab (${loginShape}), old shared copy: ${oldShared}`, () => {
+      const renewed = renewal('renewed', at.renewed);
+      const loggedIn = login('login', at.login);
+      for (let position = 0; position <= renewed.length * 2 + 4; position += 1) {
+        clear();
+        if (oldShared) for (const [name, value] of shapes[oldShared]('old', at.old)) set(name, value, 'shared');
+        for (const [name, value] of shapes['two chunks']('current', at.current)) set(name, value, 'host');
+        let writes = 0;
+        let headWritten = false;
+        let afterHead: boolean | null = null;
+        const callback = () => {
+          afterHead = headWritten;
+          // 서버는 요청에 실려 온 이름을 정리하고 새 세션을 쓴다
+          const obsolete = [...new Set(names())].filter((name) => !loggedIn.some(([kept]) => kept === name));
+          for (const name of obsolete) document.cookie = `${name}=; Path=/; Max-Age=0`;
+          for (const name of [...obsolete, ...loggedIn.map(([kept]) => kept)]) document.cookie = `${name}=; Path=/; Domain=.picnic.fan; Max-Age=0`;
+          for (const [name, value] of loggedIn) set(name, value, 'host');
+        };
+        const { setAll, getAll } = createBrowserSessionCookies(spy((line) => {
+          if (line.startsWith(`${renewed[0][0]}=base64`)) headWritten = true;
+          writes += 1;
+          if (writes === position) callback();
+        }), window.location);
+        const gone = getAll().map(({ name }) => name).filter((name) => name.startsWith(STORAGE_KEY) && !renewed.some(([kept]) => kept === name));
+        if (position === 0) callback();
+        setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), ...renewed.map(([name, value]) => ({ name, value, options: { path: '/' } }))]);
+        if (afterHead === null) break; // 갱신이 이미 끝난 자리다
+        expect([position, refreshTokenNow()]).toEqual([position, expect.stringMatching(/^(renewed|login)$/)]);
+        if (afterHead) expect([position, refreshTokenNow()]).toEqual([position, 'login']);
+      }
+    });
+  }
 
   it.each([null, 0, 4000])('the end of a renewal does not delete the login that another tab has just finished (old shared copy: %s)', (oldShared) => {
     if (oldShared !== null) put(session('stale', nowSeconds() - 600, { padding: oldShared }), 'shared');
@@ -227,24 +272,22 @@ describe('browser session cookies: reading and renewing', () => {
     expect(names()).toEqual([STORAGE_KEY]);
   });
 
-  it('a renewal that stops half way leaves the new session readable, and the next write cleans up', () => {
+  it.each([1, 2])('a renewal that stops after %s writes leaves the new session readable, and the next write makes it whole', (done) => {
     put(session('stale', nowSeconds() - 600, { padding: 4000 }), 'shared');
-    put(session('current', nowSeconds() - 60, { padding: 4000 }), 'host');
+    for (const [name, value] of closing('current', nowSeconds() - 60)) set(name, value, 'host');
     const renewed = session('renewed', nowSeconds() + 3600, { padding: 7000 });
-    let budget = 2;
+    let budget = done;
     const broken = { get cookie() { return document.cookie; }, set cookie(line: string) { budget -= 1; if (budget < 0) throw new Error('closed'); document.cookie = line; } } as Document;
     const { setAll } = createBrowserSessionCookies(broken, window.location);
     expect(() => setAll(cookiePairs(renewed).map(([name, value]) => ({ name, value, options: { path: '/' } })))).toThrow('closed');
-    expect(names()).toContain(STAGED);
     expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(renewed.access_token);
 
     const next = createBrowserSessionCookies(document, window.location);
-    // SDK 는 새 세션을 쓰면서 보이던 다른 이름을 지운다
-    const gone = next.getAll().map(({ name }) => name).filter((name) => name.startsWith(STORAGE_KEY) && name !== STORAGE_KEY);
-    const later = session('later', nowSeconds() + 7200);
-    next.setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), { name: STORAGE_KEY, value: encoded(later), options: { path: '/' } }]);
-    expect(names()).not.toContain(STAGED);
-    expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(later.access_token);
+    const later = session('later', nowSeconds() + 7200, { padding: 4000 });
+    const keep = cookiePairs(later);
+    const gone = next.getAll().map(({ name }) => name).filter((name) => name.startsWith(STORAGE_KEY) && !keep.some(([kept]) => kept === name));
+    next.setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), ...keep.map(([name, value]) => ({ name, value, options: { path: '/' } }))]);
+    expect(resolveSessionCookies(parseCookiePairs(document.cookie)).values).toEqual(new Map(keep));
     // 같은 계정의 갱신이 남긴 이름까지 로그아웃이 지운다
     const last = createBrowserSessionCookies(document, window.location);
     last.setAll(last.getAll().map(({ name }) => ({ name, value: '', options: { path: '/', maxAge: 0 } })));

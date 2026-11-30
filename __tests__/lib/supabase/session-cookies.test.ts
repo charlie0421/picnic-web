@@ -23,6 +23,16 @@ const picked = (text: string) => {
 const readable = (value: FixtureSession) =>
   JSON.stringify(JSON.parse(Buffer.from(value.access_token.split('.')[1], 'base64url').toString('utf8')).user_metadata) === JSON.stringify(value.user.user_metadata);
 
+const response = () => {
+  const headers = new Headers();
+  const named = new Map<string, { value?: string; maxAge?: number }>();
+  return {
+    headers,
+    named,
+    cookies: { set: (cookie: { name: string }) => named.set(cookie.name, cookie) },
+  };
+};
+
 const now = nowSeconds();
 const older = session('older', now + 100);
 const newer = session('newer', now + 3000);
@@ -185,13 +195,89 @@ describe('resolveSessionCookies', () => {
     }
   });
 
-  it('reads a staged session as a session without chunks, and forwards it', () => {
-    const staged: [string, string] = [`${STORAGE_KEY}-staged`, encoded(newer)];
-    const result = resolve(header(staged, longOlder));
-    expect([...result.values]).toEqual([[STORAGE_KEY, encoded(newer)]]);
-    expect(result.stale).toBe(true);
-    expect(createSessionCookieStore(header(staged, longOlder), 'www.picnic.fan').requestHeader()).toBe(header(staged));
-    expect(picked(header([`${STORAGE_KEY}-staged`, encoded(older)], longNewer))).toBe('long-newer');
+  describe('a first chunk whose rest is missing or belongs to another session', () => {
+    const other = { userId: '00000000-0000-0000-0000-0000000000bb', name: 'other' };
+    // GoTrue 의 사용자 정보는 로그인 수단(identities)으로 끝난다
+    const withIdentity = (value: FixtureSession): FixtureSession => ({ ...value, user: { ...value.user, identities: [{ provider: 'google', user_id: value.user.id }] } });
+    const mine = withIdentity(session('mine', now + 3000, { padding: 4000, name: 'me' }));
+    const [head, tail] = cookiePairs(mine);
+    const theirs = cookiePairs(withIdentity(session('theirs', now + 100, { padding: 4000, ...other })));
+    const read = (text: string) => JSON.parse(Buffer.from(resolve(text).values.get(STORAGE_KEY)!.slice(7), 'base64url').toString('utf8'));
+
+    it.each([
+      ['no rest', header(head)],
+      ['a rest that does not continue it', header(head, [`${STORAGE_KEY}.1`, 'fX0'])],
+      ['a damaged rest', header(head, [`${STORAGE_KEY}.1`, '%%%'])],
+      ['the rest of another account', header(head, theirs[1])],
+      ['the rest of another account, twice', header(head, theirs[1], theirs[1])],
+      ['an older whole copy', header(head, [`${STORAGE_KEY}.1`, 'fX0'], [STORAGE_KEY, encoded(older)])],
+      ['an older first chunk', header(theirs[0], head, [`${STORAGE_KEY}.1`, 'fX0'])],
+      ['an older first chunk behind it', header(head, theirs[0], [`${STORAGE_KEY}.1`, 'fX0'])],
+    ])('is read with the user of its own token: %s', (_label, text) => {
+      const result = resolve(text);
+      expect([...result.values.keys()]).toEqual([STORAGE_KEY]);
+      expect(result.stale).toBe(true);
+      expect(read(text)).toMatchObject({ access_token: mine.access_token, refresh_token: 'mine', expires_at: mine.expires_at, token_type: 'bearer', user: { id: mine.user.id, aud: 'authenticated', role: 'authenticated', user_metadata: { name: 'me' }, app_metadata: {} } });
+    });
+
+    it('is forwarded as one cookie, and replaced by the next write', () => {
+      const text = `a=1; ${header(head, [`${STORAGE_KEY}.1`, 'fX0'])}; z=2`;
+      const store = createSessionCookieStore(text, 'www.picnic.fan', { background: true });
+      const forwarded = store.requestHeader()!;
+      expect(forwarded.split('; ').map((pair) => pair.split('=')[0])).toEqual(['a', 'z', STORAGE_KEY]);
+      expect(resolve(forwarded).values.get(STORAGE_KEY)).toBe(resolve(text).values.get(STORAGE_KEY));
+      expect(resolve(forwarded).stale).toBe(false);
+      expect(store.cookies.getAll().map(({ name }) => name)).toEqual(['a', 'z', STORAGE_KEY]);
+      store.cookies.setAll([{ name: STORAGE_KEY, value: '', options: { path: '/', maxAge: 0 } }, ...cookiePairs(longNewer).map(([name, value]) => ({ name, value, options: { path: '/' } }))]);
+      const res = response();
+      store.applyTo(res);
+      expect(cookiePairs(longNewer).every(([name, value]) => res.named.get(name)?.value === value)).toBe(true);
+      expect(res.named.get(STORAGE_KEY)).toMatchObject({ value: '', maxAge: 0 });
+    });
+
+    it('is removed whole by a logout', () => {
+      const store = createSessionCookieStore(header(head, [`${STORAGE_KEY}.1`, 'fX0']), 'www.picnic.fan');
+      store.clearSession(SUPABASE_URL);
+      const res = response();
+      store.applyTo(res);
+      for (const name of [`${STORAGE_KEY}.0`, `${STORAGE_KEY}.1`]) expect(res.named.get(name)).toMatchObject({ value: '', maxAge: 0 });
+    });
+
+    it('the rest of the same account is used when it continues the first chunk', () => {
+      expect(picked(header(head, tail))).toBe('mine');
+      expect([...resolve(header(head, tail)).values.keys()]).toEqual([`${STORAGE_KEY}.0`, `${STORAGE_KEY}.1`]);
+      expect(resolve(header(head, tail)).stale).toBe(false);
+    });
+
+    it('needs all three credentials and a readable token', () => {
+      const text = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url').slice(0, 2400);
+      const part = (value: Record<string, unknown>) => header([`${STORAGE_KEY}.0`, `base64-${text({ ...value, user: { padding: 'x'.repeat(4000) } })}`]);
+      const { access_token, expires_at, refresh_token } = mine;
+      expect(picked(part({ access_token, expires_at, refresh_token }))).toBe('mine');
+      for (const broken of [{ access_token, expires_at }, { access_token, refresh_token }, { expires_at, refresh_token }, { refresh_token, access_token, expires_at }, { access_token: 'not.a.token', expires_at, refresh_token },
+        { access_token: ['h', Buffer.from('{"exp":1}').toString('base64url'), 's'].join('.'), expires_at, refresh_token }]) {
+        const values = resolve(part(broken)).values;
+        expect([...values.keys()]).toEqual([`${STORAGE_KEY}.0`]); // 겹치지 않은 것은 손대지 않는다
+      }
+    });
+
+    it('takes no credentials from a text that the user wrote', () => {
+      const name = '","refresh_token":"planted","expires_at":9999999999,"access_token":"planted';
+      const [first] = cookiePairs(session('real', now + 3000, { padding: 4000, name }));
+      expect(read(header(first))).toMatchObject({ refresh_token: 'real', expires_at: now + 3000, user: { user_metadata: { name } } });
+    });
+
+    it('every mixture of two sessions is read as the session of its first chunk', () => {
+      for (const [p, q] of [[4000, 4000], [4000, 7000], [7000, 4000], [2300, 4000], [4000, 2300]]) for (const account of [{}, other]) {
+        const a = cookiePairs(session('a', now + 100, { padding: p }));
+        const b = cookiePairs(session('b', now + 3000, { padding: q, ...account }));
+        for (let mask = 0; mask < 2 ** Math.max(a.length, b.length); mask += 1) {
+          const mixed = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => ((mask >> i) & 1 ? b[i] : a[i])).filter(Boolean) as [string, string][];
+          if (mixed[0]?.[0] !== `${STORAGE_KEY}.0`) continue;
+          expect(picked(header(...mixed))).toBe(mask & 1 ? 'b' : 'a');
+        }
+      }
+    });
   });
 
   it('is not disturbed by garbage in another scope', () => {
@@ -256,15 +342,6 @@ describe('sharedCookieDomain', () => {
 });
 
 describe('createSessionCookieStore', () => {
-  const response = () => {
-    const headers = new Headers();
-    const named = new Map<string, unknown>();
-    return {
-      headers,
-      named,
-      cookies: { set: (cookie: { name: string }) => named.set(cookie.name, cookie) },
-    };
-  };
   const options = { path: '/', sameSite: 'lax' as const, maxAge: 100, domain: '.picnic.fan' };
 
   it('writes nothing when the client wrote nothing, even if the copies are duplicated', () => {
@@ -318,20 +395,6 @@ describe('createSessionCookieStore', () => {
     store.applyTo(res);
     expect(res.named.get(VERIFIER_KEY)).toMatchObject({ value: '', maxAge: 0 });
     expect(res.headers.getSetCookie()).toEqual([]);
-  });
-
-  it('a logout, a withdrawal and a renewal remove a staged session', () => {
-    const store = createSessionCookieStore(header([`${STORAGE_KEY}-staged`, encoded(newer)]), 'www.picnic.fan');
-    store.clearSession(SUPABASE_URL);
-    const res = response();
-    store.applyTo(res);
-    expect(res.named.get(`${STORAGE_KEY}-staged`)).toMatchObject({ value: '', maxAge: 0 });
-    const renewal = createSessionCookieStore(header([`${STORAGE_KEY}-staged`, encoded(newer)]), 'www.picnic.fan', { background: true });
-    renewal.cookies.setAll([{ name: STORAGE_KEY, value: 'renewed', options: { path: '/' } }]);
-    const renewed = response();
-    renewal.applyTo(renewed);
-    expect(renewed.named.get(STORAGE_KEY)).toMatchObject({ value: 'renewed' });
-    expect(renewed.named.get(`${STORAGE_KEY}-staged`)).toMatchObject({ value: '', maxAge: 0 });
   });
 
   it('clears only the session of its own project', () => {
