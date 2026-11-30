@@ -445,45 +445,46 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                     ))}
                                 </div>
                                 <div className={styles.grid}>
-                                    <section className={styles.card}>
-                                        <h3>
-                                            <Activity />
-                                            {f.history}
-                                        </h3>
-                                        <p>
-                                            {data.series_basis === 'completed_week'
-                                                ? f.completedWeek
-                                                : data.series_basis === 'published_window'
-                                                  ? f.publishedWindow
-                                                  : data.series_basis === 'utc_daily'
-                                                    ? f.daily
-                                                    : c.periodNote}
-                                        </p>
-                                        <Series points={dates} label={c.voters} empty={c.noTrend} />
-                                        {dates.length > 0 && (
-                                            <details>
-                                                <summary>{c.trendTable}</summary>
-                                                <table>
-                                                    <thead>
-                                                        <tr>
-                                                            <th>{c.date}</th>
-                                                            <th>{c.voters}</th>
-                                                            {company && <th>{c.votes}</th>}
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        {dates.map((d) => (
-                                                            <tr key={d.date}>
-                                                                <th>{d.date}</th>
-                                                                <td>{cell(d.voters)}</td>
-                                                                {company && <td>{cell(d.votes)}</td>}
+                                    {/* The public report publishes rolling windows, not a history of the subject. */}
+                                    {data.series_basis !== 'published_window' && (
+                                        <section className={styles.card}>
+                                            <h3>
+                                                <Activity />
+                                                {f.history}
+                                            </h3>
+                                            <p>
+                                                {data.series_basis === 'completed_week'
+                                                    ? f.completedWeek
+                                                    : data.series_basis === 'utc_daily'
+                                                      ? f.daily
+                                                      : c.periodNote}
+                                            </p>
+                                            <Series points={dates} label={c.voters} empty={c.noTrend} />
+                                            {dates.length > 0 && (
+                                                <details>
+                                                    <summary>{c.trendTable}</summary>
+                                                    <table>
+                                                        <thead>
+                                                            <tr>
+                                                                <th>{c.date}</th>
+                                                                <th>{c.voters}</th>
+                                                                {company && <th>{c.votes}</th>}
                                                             </tr>
-                                                        ))}
-                                                    </tbody>
-                                                </table>
-                                            </details>
-                                        )}
-                                    </section>
+                                                        </thead>
+                                                        <tbody>
+                                                            {dates.map((d) => (
+                                                                <tr key={d.date}>
+                                                                    <th>{d.date}</th>
+                                                                    <td>{cell(d.voters)}</td>
+                                                                    {company && <td>{cell(d.votes)}</td>}
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </details>
+                                            )}
+                                        </section>
+                                    )}
                                     <section className={styles.card}>
                                         <h3>
                                             <Globe2 />
