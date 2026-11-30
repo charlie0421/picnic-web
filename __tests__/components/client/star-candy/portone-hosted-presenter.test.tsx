@@ -99,6 +99,20 @@ describe('star-candy PortOne purchase for a regular customer', () => {
     fireEvent.click(screen.getByText('PayPal'));
     await waitFor(() => expect(button.disabled).toBe(true));
   });
+  it('shows the Korean domestic web refund guidance only for PortOne', async () => {
+    flags(true, true);
+    server();
+    await renderPresenter();
+    expect(await screen.findByText(/포트원 결제는 국내 원화\(KRW\) 결제만 지원합니다\./)).toBeTruthy();
+    expect(await screen.findByText(/국내 카드 결제\(원화\)/)).toBeTruthy();
+    expect(screen.getByText(/구매일로부터 7일 이내.*사용하지 않은/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: '고객센터 1:1 문의' }).getAttribute('href')).toBe('/ko/mypage/qna/new');
+
+    fireEvent.click(screen.getByText('PayPal'));
+    expect(screen.queryByText(/포트원 결제는 국내 원화\(KRW\) 결제만 지원합니다\./)).toBeNull();
+    expect(screen.queryByText(/국내 카드 결제\(원화\)/)).toBeNull();
+    expect(screen.queryByRole('link', { name: '고객센터 1:1 문의' })).toBeNull();
+  });
   it('keeps the button disabled without the explicit customer opt-in, while an admin keeps the existing gate', async () => {
     flags(true, false); server();
     expect((await renderPresenter()).disabled).toBe(true);

@@ -4,10 +4,16 @@ import { NextRequest } from 'next/server';
 import { AuthRetryableFetchError, AuthSessionMissingError } from '@supabase/supabase-js';
 
 const mocks = vi.hoisted(() => ({ user: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', authError: null as unknown,
-  authThrow: false, fetch: vi.fn(), logs: vi.fn(), warns: vi.fn(), getUser: vi.fn() }));
+  authThrow: false, fetch: vi.fn(), logs: vi.fn(), warns: vi.fn(), getUser: vi.fn(), profile: vi.fn() }));
 // Only authentication and external transport are substituted. Route, parser, mapper,
 // repository and supabase-js RPC serialization remain real.
-vi.mock('@/lib/supabase/server', () => ({ createSupabaseServerClient: async () => ({ auth: { getUser: mocks.getUser } }) }));
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: async () => ({
+    auth: { getUser: mocks.getUser },
+    from: () => ({ select: () => ({ eq: () => ({ is: () => ({ maybeSingle: mocks.profile }) }) }) }),
+  }),
+}));
+vi.mock('@/lib/payment/availability', () => ({ PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED: false }));
 vi.mock('@/utils/log-safe-error', () => ({ logSafeError: mocks.logs, logSafeWarn: mocks.warns }));
 import { POST } from '@/app/api/payment/orders/route';
 
@@ -65,6 +71,7 @@ function safeLog(severity: 'error' | 'warn', event: string) {
 }
 beforeEach(() => {
   data = rpcData(); status = 200; mocks.authError = null; mocks.authThrow = false;
+  mocks.profile.mockReset().mockResolvedValue({ data: { is_admin: false, is_super_admin: false }, error: null });
   mocks.user = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; mocks.logs.mockReset(); mocks.warns.mockReset(); mocks.getUser.mockReset();
   mocks.getUser.mockImplementation(async () => {
     if (mocks.authThrow) throw Error('PRIVATE_AUTH_ERROR');
@@ -97,6 +104,21 @@ describe('POST /api/payment/orders', () => {
       p_request_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', p_accepted_policy_version: 'policy-v1' });
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-service-key');
     expect(new Headers(init.headers).get('cookie')).toBeNull();
+  });
+  it('declines a PortOne order for a member even with claimed admin metadata', async () => {
+    const response = await request(JSON.stringify({ ...input, provider: 'portone', billingCountry: 'KR' }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+  it('allows a super-admin to request a PortOne quote through the existing order RPC', async () => {
+    mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
+    const reply = rpcData();
+    Object.assign(reply.quote, { provider: 'PORTONE', environment: 'LIVE', currency: 'KRW', billing_country: 'KR', amount_minor: '1700' });
+    data = reply;
+    const response = await request(JSON.stringify({ ...input, provider: 'portone', billingCountry: 'KR' }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ quote: { provider: 'portone', currency: 'KRW' } });
   });
   it.each([['', null, 401], ['owner', { status: 401 }, 401], ['owner', { status: 403 }, 401],
     ['owner', { status: 500 }, 503], ['owner', { message: 'PRIVATE_AUTH' }, 503], ['not-a-uuid', null, 503]])

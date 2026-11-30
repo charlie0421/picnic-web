@@ -2,8 +2,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 const mocks = vi.hoisted(() => ({ session: vi.fn(), getUser: vi.fn(), deps: vi.fn(), checkout: vi.fn(), confirm: vi.fn(),
-  status: vi.fn(), lookup: vi.fn() }));
+  status: vi.fn(), lookup: vi.fn(), customerCheckout: true, profile: vi.fn(), profileTable: vi.fn() }));
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseServerClient: mocks.session }));
+vi.mock('@/lib/payment/availability', () => ({
+  get PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED() { return mocks.customerCheckout; },
+}));
 vi.mock('@/lib/payment/portone-hosted/runtime', () => ({ createPortOneHostedDependencies: mocks.deps }));
 vi.mock('@/lib/payment/portone-hosted/service', () => ({ checkoutPortOneHosted: mocks.checkout, confirmPortOneHosted: mocks.confirm,
   getPortOneHostedStatus: mocks.status, lookupPortOneHosted: mocks.lookup }));
@@ -25,7 +28,10 @@ const SDK = { storeId: 'store', channelKey: 'key', paymentId: PAYMENT, totalAmou
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getUser.mockResolvedValue({ data: { user: { id: USER } }, error: null });
-  mocks.session.mockResolvedValue({ auth: { getUser: mocks.getUser } });
+  mocks.customerCheckout = true;
+  mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: false }, error: null });
+  mocks.profileTable.mockImplementation(() => ({ select: () => ({ eq: () => ({ is: () => ({ maybeSingle: mocks.profile }) }) }) }));
+  mocks.session.mockResolvedValue({ auth: { getUser: mocks.getUser }, from: mocks.profileTable });
   mocks.deps.mockReturnValue({ marker: 'deps' });
   for (const fn of [mocks.confirm, mocks.status, mocks.lookup]) fn.mockResolvedValue({ state: 'PENDING', orderId: ORDER });
   mocks.checkout.mockResolvedValue({ state: 'READY', orderId: ORDER, environment: 'LIVE', productId: 'STAR_100',
@@ -49,11 +55,34 @@ describe('PortOne hosted order HTTP boundary', () => {
       txId: 'tx-hosted', paymentToken: 'private-token', continuation: 'v1.1.abc' });
     expect(await response.text()).not.toContain('private-token');
   });
-  it('serves read-only status by GET and lookup-only recovery by POST', async () => {
+  it.each([['checkout', '{}'], ['confirm', CONFIRM]] as const)(
+    'blocks %s for a member in administrator-only mode', async (action, body) => {
+      mocks.customerCheckout = false;
+      const response = await createPortOneHostedOrderHandler(action)(request(body, {}, action), params);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ state: 'BLOCKED', orderId: ORDER });
+      expect(mocks.deps).not.toHaveBeenCalled();
+    },
+  );
+  it('allows a super-admin to open hosted checkout in administrator-only mode', async () => {
+    mocks.customerCheckout = false;
+    mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
+    expect((await createPortOneHostedOrderHandler('checkout')(request('{}'), params)).status).toBe(200);
+  });
+  it('keeps checkout closed when the admin profile lookup fails', async () => {
+    mocks.customerCheckout = false;
+    mocks.profile.mockResolvedValue({ data: null, error: { message: 'profile failure' } });
+    const response = await createPortOneHostedOrderHandler('checkout')(request('{}'), params);
+    expect(response.status).toBe(503);
+    expect(mocks.deps).not.toHaveBeenCalled();
+  });
+  it('serves owned status and lookup in administrator-only mode after an admin loses their role', async () => {
+    mocks.customerCheckout = false;
     expect((await createPortOneHostedOrderHandler('status')(request(undefined, {}, 'status'), params)).status).toBe(200);
     expect(mocks.status).toHaveBeenCalledExactlyOnceWith({ marker: 'deps' }, { actorUserId: USER, orderId: ORDER });
     expect((await createPortOneHostedOrderHandler('lookup')(request('{}', {}, 'lookup'), params)).status).toBe(200);
     expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith({ marker: 'deps' }, { actorUserId: USER, orderId: ORDER });
+    expect(mocks.profileTable).not.toHaveBeenCalled();
   });
   it.each(['{}', JSON.stringify({ paymentId: PAYMENT, txId: 'tx', paymentToken: 'x' }),
     JSON.stringify({ paymentId: PAYMENT, txId: 'tx', paymentToken: 'x', continuation: 'c', actorUserId: USER }),

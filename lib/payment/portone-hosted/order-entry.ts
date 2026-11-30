@@ -2,6 +2,7 @@ import 'server-only';
 import type { NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { boundedId, UUID } from '../portone-test/protocol';
+import { canStartPortOnePayment } from './access';
 import { createPortOneHostedDependencies } from './runtime';
 import { checkoutPortOneHosted, confirmPortOneHosted, getPortOneHostedStatus, lookupPortOneHosted, type HostedResult } from './service';
 
@@ -73,7 +74,7 @@ function project(result: HostedResult): HostedResult {
       isTestChannel: s.isTestChannel } };
 }
 
-/** Normal production entry. The DB decides eligibility (TEST admin, or an eligible LIVE user); no local admin gate here. */
+/** Check launch permissions before the service checks order ownership and DB eligibility. */
 export function createPortOneHostedOrderHandler(action: Action) {
   return async (request: NextRequest, context: { params: Promise<{ orderId: string }> }): Promise<Response> => {
     let id: string | undefined;
@@ -94,6 +95,9 @@ export function createPortOneHostedOrderHandler(action: Action) {
       }
       if (!data.user) return respond({ error: 'AUTHENTICATION_REQUIRED' }, 401);
       if (!UUID.test(data.user.id)) throw new Error('PORTONE_HOSTED_UNAVAILABLE');
+      if ((action === 'checkout' || action === 'confirm') && !await canStartPortOnePayment(session, data.user.id)) {
+        return respond({ state: 'BLOCKED', orderId: id }, 409);
+      }
       const input = { actorUserId: data.user.id, orderId: id };
       const deps = createPortOneHostedDependencies();
       const result = action === 'checkout' ? await checkoutPortOneHosted(deps, input)

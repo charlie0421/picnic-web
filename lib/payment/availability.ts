@@ -10,7 +10,7 @@ export const PORTONE_HOSTED_CHECKOUT_ENABLED = process.env.NEXT_PUBLIC_PORTONE_H
 export const PORTONE_SELECTABLE = PORTONE_HOSTED_CHECKOUT_ENABLED;
 /**
  * 일반 회원에게 PortOne 결제창 구매 버튼을 연다. 결제창 스위치와 함께 켜야 하며 기본값은 꺼짐이다.
- * 화면만 연다: 환경·채널·가격·자격(TEST 관리자, LIVE 대상 회원)과 복구 가능 여부는 서버와 DB 가 정한다.
+ * 꺼져 있으면 서버에서 신규 주문과 결제 시작을 관리자에게만 허용한다. DB는 각 주문의 결제 자격을 별도로 확인한다.
  */
 export const PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED = PORTONE_HOSTED_CHECKOUT_ENABLED
   && process.env.NEXT_PUBLIC_PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED === 'true';

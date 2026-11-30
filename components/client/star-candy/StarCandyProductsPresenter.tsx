@@ -106,7 +106,8 @@ export function StarCandyProductsPresenter({
   // The admin gate stays for PayPal and the admin drills. Regular customers (and signed-out visitors, who then see
   // the login prompt) reach only the hosted PortOne path, and only under the explicit customer opt-in.
   // Eligibility, environment and recovery remain server and DB decisions.
-  const customerPortOne = PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED && resolvePaymentMethod(selectedPaymentMethod) === 'portone';
+  const isPortOneSelected = resolvePaymentMethod(selectedPaymentMethod) === 'portone';
+  const customerPortOne = PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED && isPortOneSelected;
   const purchaseEnabled = isAdmin || customerPortOne;
   const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && (isAdmin || PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED);
 
@@ -328,26 +329,41 @@ export function StarCandyProductsPresenter({
         <h3 className='font-medium mb-2 text-gray-900'>{t('star_candy_notice_title')}</h3>
         <ul className='text-sm text-gray-600 space-y-1'>
           <li>• {t('star_candy_notice_1')}</li>
-          <li>
-            • {currentLanguage === 'ko' ? '환불은 ' :
-               currentLanguage === 'ja' ? '返金については' :
-               currentLanguage === 'zh-cn' ? '退款请参考' :
-               currentLanguage === 'zh-tw' ? '退款請參考' :
-               currentLanguage === 'id' ? 'Untuk pengembalian dana, silakan lihat ' :
-               'Please refer to the '}
-            <Link
-              href={`/${currentLanguage}/terms`}
-              className='text-primary hover:underline font-medium'
-            >
-              {t('terms_of_service')}
-            </Link>
-            {currentLanguage === 'ko' ? '을 참고바랍니다.' :
-             currentLanguage === 'ja' ? 'をご확認ください。' :
-             currentLanguage === 'zh-cn' ? '。' :
-             currentLanguage === 'zh-tw' ? '。' :
-             currentLanguage === 'id' ? '.' :
-             ' for refund policy.'}
-          </li>
+          {currentLanguage === 'ko' && isPortOneSelected ? (
+            <>
+              <li>• 포트원 결제는 국내 원화(KRW) 결제만 지원합니다.</li>
+              <li>• 아래 환불 안내는 국내 카드 결제(원화)에만 적용됩니다.</li>
+              <li>• 구매일로부터 7일 이내에 구매한 별사탕과 보너스 별사탕을 사용하지 않은 경우 취소를 요청할 수 있습니다.</li>
+              <li>
+                • 취소·환불은 주문번호와 함께{' '}
+                <Link href='/ko/mypage/qna/new' className='text-primary hover:underline font-medium'>
+                  고객센터 1:1 문의
+                </Link>
+                로 요청해 주세요.
+              </li>
+            </>
+          ) : (
+            <li>
+              • {currentLanguage === 'ko' ? '환불은 ' :
+                 currentLanguage === 'ja' ? '返金については' :
+                 currentLanguage === 'zh-cn' ? '退款请参考' :
+                 currentLanguage === 'zh-tw' ? '退款請參考' :
+                 currentLanguage === 'id' ? 'Untuk pengembalian dana, silakan lihat ' :
+                 'Please refer to the '}
+              <Link
+                href={`/${currentLanguage}/terms`}
+                className='text-primary hover:underline font-medium'
+              >
+                {t('terms_of_service')}
+              </Link>
+              {currentLanguage === 'ko' ? '을 참고바랍니다.' :
+               currentLanguage === 'ja' ? 'をご확認ください。' :
+               currentLanguage === 'zh-cn' ? '。' :
+               currentLanguage === 'zh-tw' ? '。' :
+               currentLanguage === 'id' ? '.' :
+               ' for refund policy.'}
+            </li>
+          )}
           <li>• {t('star_candy_notice_3')}</li>
         </ul>
       </div>
