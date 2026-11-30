@@ -16,9 +16,9 @@ const Footer: React.FC = () => {
   const content = {
     ko: {
       company:
-        '상호명: 주식회사 아이콘캐스팅 | 사업자등록번호: 715-88-02791 | 대표자명: 황재근',
+        '상호명: 주식회사 아이콘캐스팅 | 사업자등록번호: 715-88-02791 | 대표자명: 임범',
       address:
-        '사업장주소지: 경기도 고양시 일산동구 태극로 60, 1503호(장항동,빛마루)',
+        '사업장주소지: 경기도 고양시 덕양구 고양대로 1415, 씨1213-1호(창조혁신캠퍼스성사)',
       contact:
         '전화번호: 070-8058-9950 | 통신판매업번호: 제2024-성남수정-0657호',
       copyright: '© 2024 IconCasting Inc. All rights reserved.',
@@ -27,9 +27,9 @@ const Footer: React.FC = () => {
     },
     en: {
       company:
-        'Company: IconCasting Inc. | Business Registration No: 715-88-02791 | CEO: Jaegeun Hwang',
+        'Company: IconCasting Inc. | Business Registration No: 715-88-02791 | CEO: Beom Lim',
       address:
-        'Address: 1503, 60 Taeguk-ro, Ilsandong-gu, Goyang-si, Gyeonggi-do, Korea',
+        'Address: C1213-1, 1415 Goyang-daero, Deogyang-gu, Goyang-si, Gyeonggi-do, Korea',
       contact:
         'Phone: 070-8058-9950 | E-commerce Registration No: 2024-Seongnam-Sujeong-0657',
       copyright: '© 2024 IconCasting Inc. All rights reserved.',
