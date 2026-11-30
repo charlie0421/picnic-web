@@ -189,7 +189,8 @@ export const POST = withSafeErrors('auth.logout.post.unhandled', async function 
     } catch {}
 
     // 받은 로그인 쿠키를 호스트 전용과 예전 `.picnic.fan` 두 범위에서 모두 지운다. 위의 cookies.set 은 이름마다
-    // 마지막 하나만 남으므로(ResponseCookies) 그 뒤에 헤더로 직접 덧붙인다. Clear-Site-Data 를 모르는 브라우저도 로그아웃된다.
+    // 마지막 하나만 남으므로(ResponseCookies) 그 뒤에 헤더로 직접 덧붙인다. Clear-Site-Data 를 모르는 브라우저도 로그아웃된다
+    // (Chromium 은 그 헤더가 있으면 이 응답의 Set-Cookie 를 모두 무시하고 헤더로 지운다).
     const received = new Set(parseCookiePairs(request.headers.get('cookie')).map((pair) => pair.name));
     received.forEach((name) => {
       if (!isSessionCookie(name) && !isVerifierCookie(name)) return;

@@ -64,7 +64,8 @@ export function useOAuthError(
       const url = new URL(window.location.href);
       url.searchParams.delete('error');
       url.searchParams.delete('error_description');
-      router.replace(url.toString());
+      // router.replace 는 검색어가 바뀐 페이지를 다시 만들어 방금 띄운 문구(state)가 사라진다. 주소만 고친다.
+      window.history.replaceState(null, '', url.toString());
     }
   }, [mounted, translationReady, searchParams, router, setError, showWithdrawnUserDialog, t]);
 }

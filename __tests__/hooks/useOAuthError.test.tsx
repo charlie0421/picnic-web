@@ -20,13 +20,16 @@ beforeEach(() => {
 describe('useOAuthError', () => {
   it('keeps the error in the address until the message can be shown', () => {
     mocks.params = new URLSearchParams('error=auth_exchange_failed');
+    window.history.replaceState(null, '', '/ko/login?error=auth_exchange_failed&returnTo=%2Fvote');
     const { rerender } = renderHook(() => useOAuthError(true, setError));
     expect(setError).not.toHaveBeenCalled();
     expect(mocks.replace).not.toHaveBeenCalled();
     act(() => { mocks.ready = true; });
     rerender();
     expect(setError).toHaveBeenCalledWith('[login_error_oauth_issue]');
-    expect(mocks.replace).toHaveBeenCalledTimes(1);
+    // 주소만 고친다. router.replace 는 페이지를 다시 만들어 문구를 지운다.
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?returnTo=%2Fvote');
   });
 
   it('shows the withdrawn dialog with its text', () => {
