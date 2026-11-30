@@ -178,17 +178,53 @@ describe('browser session cookies: reading and renewing', () => {
     });
   }
 
+  const STAGED = `${STORAGE_KEY}-staged`;
+
   it('leaves no staged cookie behind and stages nothing for one cookie, a verifier or a sign-out', () => {
     const written: string[] = [];
-    const { setAll } = createBrowserSessionCookies(spy((line) => written.push(line.split(';')[0].split('=')[0])), window.location);
+    const { setAll } = createBrowserSessionCookies(spy((line) => written.push(line.split('=')[0])), window.location);
     setAll([{ name: STORAGE_KEY, value: encoded(session('one', nowSeconds() + 3600)), options: { path: '/' } }]);
-    expect(written).toEqual([STORAGE_KEY, STORAGE_KEY]);
-    written.length = 0;
     setAll([{ name: VERIFIER_KEY, value: 'v', options: { path: '/' } }]);
     setAll([{ name: STORAGE_KEY, value: '', options: { path: '/', maxAge: 0 } }]);
-    expect(written.filter((name) => name === STORAGE_KEY)).toHaveLength(2);
+    expect(written).not.toContain(STAGED);
     setAll(cookiePairs(session('two', nowSeconds() + 3600, { padding: 4000 })).map(([name, value]) => ({ name, value, options: { path: '/' } })));
-    expect(names()).not.toContain(STORAGE_KEY);
+    expect(written.filter((name) => name === STAGED)).toHaveLength(2);
+    expect(names()).not.toContain(STAGED);
+  });
+
+  it('the end of a renewal does not delete the login that another tab has just finished', () => {
+    put(session('current', nowSeconds() - 60, { padding: 4000 }), 'host');
+    const renewed = cookiePairs(session('renewed', nowSeconds() + 3600, { padding: 4000 }));
+    const login = session('login-of-another-tab', nowSeconds() + 7200);
+    let done = false;
+    const { setAll } = createBrowserSessionCookies(spy((line) => {
+      // 새 조각이 다 써진 직후, 마지막 정리 앞에서 다른 탭의 콜백 응답이 도착한다
+      if (done || !line.startsWith(`${renewed[1][0]}=base64`) && !line.startsWith(`${renewed[1][0]}=${renewed[1][1]}`)) return;
+      done = true;
+      for (const [name] of renewed) document.cookie = `${name}=; Path=/; Max-Age=0`;
+      put(login, 'host');
+    }), window.location);
+    setAll(renewed.map(([name, value]) => ({ name, value, options: { path: '/' } })));
+    expect(done).toBe(true);
+    expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(login.access_token);
+    expect(names()).toEqual([STORAGE_KEY]);
+  });
+
+  it('a renewal that stops half way leaves the new session readable, and the next write cleans up', () => {
+    put(session('stale', nowSeconds() - 600, { padding: 4000 }), 'shared');
+    put(session('current', nowSeconds() - 60, { padding: 4000 }), 'host');
+    const renewed = session('renewed', nowSeconds() + 3600, { padding: 7000 });
+    let budget = 2;
+    const broken = { get cookie() { return document.cookie; }, set cookie(line: string) { budget -= 1; if (budget < 0) throw new Error('closed'); document.cookie = line; } } as Document;
+    const { setAll } = createBrowserSessionCookies(broken, window.location);
+    expect(() => setAll(cookiePairs(renewed).map(([name, value]) => ({ name, value, options: { path: '/' } })))).toThrow('closed');
+    expect(names()).toContain(STAGED);
+    expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(renewed.access_token);
+
+    const next = createBrowserSessionCookies(document, window.location);
+    next.setAll([{ name: STORAGE_KEY, value: encoded(session('later', nowSeconds() + 7200)), options: { path: '/' } }]);
+    expect(names()).toEqual([STORAGE_KEY]);
+    expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
   });
 
   it('writes Secure host-only cookies first and then expires the shared copy', () => {

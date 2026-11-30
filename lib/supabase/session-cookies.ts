@@ -21,7 +21,9 @@ import type { CookieOptions } from '@supabase/ssr';
 
 export const SHARED_COOKIE_DOMAIN = '.picnic.fan';
 
-const SESSION_NAME = /^(sb-.+-auth-token)(?:\.(0|[1-9]\d*))?$/;
+/** 조각을 쓰는 동안 잠깐 두는 쿠키의 이름 끝. SDK 는 모르는 이름이라, 지워도 다른 탭이 방금 쓴 세션을 지우지 않는다. */
+const STAGED = '-staged';
+const SESSION_NAME = /^(sb-.+?-auth-token)(?:\.(?:0|[1-9]\d*)|-staged)?$/;
 /** PKCE 검증값: `-code-verifier`, `-flow-<id>-code-verifier`, `-flows-code-verifier` 와 그 조각 */
 const VERIFIER_NAME = /^sb-.+-auth-token-(?:.*-)?code-verifier(?:\.\d+)?$/;
 /** 요청마다 하는 일의 상한. 브라우저는 사본을 둘까지만 만든다. 더 구체적인 경로의 쿠키가 앞에 오므로 뒤의 것을 본다. */
@@ -162,7 +164,7 @@ function pickSession(base: string, copies: Map<string, CookiePair[]>): CookiePai
   const consider = (pairs: CookiePair[], { expiry }: Session) => {
     if (!best || expiry >= best.expiry) best = { pairs, expiry };
   };
-  for (const pair of (copies.get(base) ?? []).slice(-MAX_COPIES)) {
+  for (const pair of [...(copies.get(base) ?? []).slice(-MAX_COPIES), ...(copies.get(base + STAGED) ?? []).slice(-MAX_COPIES)]) {
     const session = readSession(pair.value);
     if (session) consider([pair], session);
   }
@@ -200,7 +202,8 @@ export function resolveSessionCookies(pairs: CookiePair[]): SessionCookies {
     // 읽을 수 있는 것이 없을 때: 겹치지 않았으면 손대지 않고, 겹쳤으면 어느 것도 쓰지 않는다(이어 붙이면 다른 세션이 될 수 있다).
     const chosen = picked ?? (total === copies.size ? Array.from(copies.values()).flat() : []);
     for (const pair of chosen) {
-      result.values.set(pair.name, pair.value);
+      // SDK 에는 조각 없는 세션으로 보인다
+      result.values.set(pair.name === base + STAGED ? base : pair.name, pair.value);
       result.kept.add(pair);
     }
     if (chosen.length !== total) result.stale = true;
@@ -230,6 +233,7 @@ export const accessTokenOf = (session: SessionCookies, key: string): string | nu
 /**
  * 조각으로 나뉜 새 세션을 쓰는 동안 잠깐 둘, 자격 정보만 담은 쿠키 하나. 조각은 하나씩 쓰이고, 새 첫 조각과 옛 뒷조각이
  * 이어지지 않으면 그사이 온전한 세션은 `.picnic.fan` 의 오래전 사본뿐이다. 이것을 먼저 쓰면 항상 새 세션이 읽힌다.
+ * 도중에 멈춰 남아도 가장 최근 세션이고, 다음에 세션을 쓸 때 지워진다.
  */
 export function stagedSession(cookies: CookieWrite[]): CookieWrite | null {
   const live = cookies.filter((cookie) => isSessionCookie(cookie.name) && cookie.value);
@@ -240,7 +244,7 @@ export function stagedSession(cookies: CookieWrite[]): CookieWrite | null {
   const compact = { access_token, token_type, expires_in, expires_at, refresh_token, user: { id: (user as { id?: unknown } | undefined)?.id } };
   const bytes = new TextEncoder().encode(JSON.stringify(compact));
   const base64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
-  return { name: key, value: `base64-${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`, options: live[0].options };
+  return { name: key + STAGED, value: `base64-${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`, options: live[0].options };
 }
 
 export function serializeCookie({ name, value, options = {} }: CookieWrite): string {

@@ -185,6 +185,15 @@ describe('resolveSessionCookies', () => {
     }
   });
 
+  it('reads a staged session as a session without chunks, and forwards it', () => {
+    const staged: [string, string] = [`${STORAGE_KEY}-staged`, encoded(newer)];
+    const result = resolve(header(staged, longOlder));
+    expect([...result.values]).toEqual([[STORAGE_KEY, encoded(newer)]]);
+    expect(result.stale).toBe(true);
+    expect(createSessionCookieStore(header(staged, longOlder), 'www.picnic.fan').requestHeader()).toBe(header(staged));
+    expect(picked(header([`${STORAGE_KEY}-staged`, encoded(older)], longNewer))).toBe('long-newer');
+  });
+
   it('is not disturbed by garbage in another scope', () => {
     for (const garbage of ['garbage', 'base64-AAAA', `base64-${Buffer.from('{"x":1').toString('base64url')}`]) {
       expect(picked(header([`${STORAGE_KEY}.0`, garbage], ...cookiePairs(longNewer)))).toBe('long-newer');
@@ -309,6 +318,20 @@ describe('createSessionCookieStore', () => {
     store.applyTo(res);
     expect(res.named.get(VERIFIER_KEY)).toMatchObject({ value: '', maxAge: 0 });
     expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('a logout, a withdrawal and a renewal remove a staged session', () => {
+    const store = createSessionCookieStore(header([`${STORAGE_KEY}-staged`, encoded(newer)]), 'www.picnic.fan');
+    store.clearSession(SUPABASE_URL);
+    const res = response();
+    store.applyTo(res);
+    expect(res.named.get(`${STORAGE_KEY}-staged`)).toMatchObject({ value: '', maxAge: 0 });
+    const renewal = createSessionCookieStore(header([`${STORAGE_KEY}-staged`, encoded(newer)]), 'www.picnic.fan', { background: true });
+    renewal.cookies.setAll([{ name: STORAGE_KEY, value: 'renewed', options: { path: '/' } }]);
+    const renewed = response();
+    renewal.applyTo(renewed);
+    expect(renewed.named.get(STORAGE_KEY)).toMatchObject({ value: 'renewed' });
+    expect(renewed.named.get(`${STORAGE_KEY}-staged`)).toMatchObject({ value: '', maxAge: 0 });
   });
 
   it('clears only the session of its own project', () => {
