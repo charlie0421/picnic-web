@@ -7,7 +7,7 @@ import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUna
   readHostedCheckoutForOrder, readHostedQuote, readHostedResponse, readHostedStatus, restoreHostedAttempt, saveHostedAttempt,
   type HostedAttempt, type HostedCheckout, type HostedQuote, type HostedState } from '@/lib/payment/portone-hosted-browser';
 
-type Props = { userId: string; productId: string | null; resumeOrderId: string | null; language: string;
+type Props = { userId: string; productId: string | null; resumeOrderId: string | null; canLaunch: boolean; language: string;
   t: (key: string) => string; onClose: () => void; productName?: (productId: string) => string | null };
 
 const LABELS: Partial<Record<HostedState, [string, string]>> = {
@@ -40,7 +40,7 @@ function mobileBrowser() {
  * One PortOne choice: the merchant PG window shows the methods its channel offers. PICNIC adds no method picker.
  * The server binds order, environment, channel and price; this dialog never sees credentials or decides payment results.
  */
-export function PortOneHostedCheckout({ userId, productId, resumeOrderId, language, t, onClose, productName }: Props) {
+export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLaunch, language, t, onClose, productName }: Props) {
   const storageKey = 'picnic.portone-hosted.v1:' + userId;
   const policy = process.env.NEXT_PUBLIC_WEB_PORTONE_POLICY_VERSION;
   const ko = language === 'ko';
@@ -68,11 +68,11 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, langua
   const granted = outcome === 'GRANTED';
   const pending = outcome === 'PENDING';
   // Launch only while nothing is recorded for this order. Any recorded outcome is reported, never relaunched.
-  const canPay = Boolean(quote && productId && sameProduct && (outcome === null || outcome === 'NOT_SUBMITTED' || outcome === 'UNAVAILABLE')
+  const canPay = Boolean(canLaunch && quote && productId && sameProduct && (outcome === null || outcome === 'NOT_SUBMITTED' || outcome === 'UNAVAILABLE')
     && Date.parse(quote.expiresAt) > Date.now() && attempt?.input.acceptedPolicyVersion === policy);
   // On a return, with or without a saved quote, an owned positive NOT_SUBMITTED allows one explicit same-order reopen.
   // It always comes from the canonical server checkout. Never a new order, a saved price or a stored token.
-  const canReopen = Boolean(resumeOrderId && outcome === 'NOT_SUBMITTED');
+  const canReopen = Boolean(canLaunch && resumeOrderId && outcome === 'NOT_SUBMITTED');
   const label = outcome ? statusLabel(outcome, ko) : null;
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -117,7 +117,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, langua
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!productId || !policy || !consent || attempt?.quote) return;
+    if (!canLaunch || !productId || !policy || !consent || attempt?.quote) return;
     await run(async () => {
       // A new purchase after an ended attempt starts without the old outcome.
       setOutcome(null);
@@ -173,7 +173,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, langua
   return (
     <Dialog isOpen onClose={() => { if (!inFlight.current) onClose(); }} title="PortOne" size="md">
       <Dialog.Content className="space-y-4">
-        {!quote && !resumeOrderId && productId && outcome !== 'REFUNDED' && (
+        {canLaunch && !quote && !resumeOrderId && productId && outcome !== 'REFUNDED' && (
           <form onSubmit={start} className="space-y-4">
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} disabled={busy} className="mt-1" />

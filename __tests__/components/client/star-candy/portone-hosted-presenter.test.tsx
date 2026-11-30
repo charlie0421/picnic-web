@@ -107,6 +107,7 @@ describe('star-candy PortOne purchase for a regular customer', () => {
     expect(await screen.findByText(/국내 카드 결제\(원화\)/)).toBeTruthy();
     expect(screen.getByText(/구매일로부터 7일 이내.*사용하지 않은/)).toBeTruthy();
     expect(screen.getByRole('link', { name: '고객센터 1:1 문의' }).getAttribute('href')).toBe('/ko/mypage/qna/new');
+    expect(screen.getAllByRole('link', { name: 'terms_of_service' }).some(link => link.getAttribute('href') === '/ko/terms')).toBe(true);
 
     fireEvent.click(screen.getByText('PayPal'));
     expect(screen.queryByText(/포트원 결제는 국내 원화\(KRW\) 결제만 지원합니다\./)).toBeNull();
@@ -566,11 +567,15 @@ describe('star-candy PortOne purchase for a regular customer', () => {
       expect(calls).toHaveLength(0); expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
-  it('does not open the dialog for a regular customer without the opt-in on a return URL', async () => {
-    flags(true, false); const calls = server();
+  it.each(['PENDING', 'NOT_SUBMITTED'])('looks up an existing %s order after its owner loses admin access', async state => {
+    flags(true, false);
+    const calls = server({ lookup: () => json({ state, orderId: ORDER }) });
     window.history.replaceState(null, '', `/ko/star-candy?portone_order=${ORDER}`);
-    await renderPresenter();
-    expect(screen.queryByRole('dialog')).toBeNull(); expect(calls).toHaveLength(0);
+    expect((await renderPresenter()).disabled).toBe(true);
+    await screen.findByRole('button', { name: 'label_payment_status' });
+    await waitFor(() => expect(calls.map(call => call.url)).toEqual([`/api/payment/orders/${ORDER}/portone/hosted/lookup`]));
+    expect(screen.queryByRole('button', { name: /결제창.*열기/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'confirm_payment' })).toBeNull();
     expect(window.location.search).toBe('');
   });
 });

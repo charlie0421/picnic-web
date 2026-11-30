@@ -10,7 +10,19 @@ const mocks = vi.hoisted(() => ({ user: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseServerClient: async () => ({
     auth: { getUser: mocks.getUser },
-    from: () => ({ select: () => ({ eq: () => ({ is: () => ({ maybeSingle: mocks.profile }) }) }) }),
+    from: (table: string) => {
+      expect(table).toBe('user_profiles');
+      return { select: (columns: string) => {
+        expect(columns).toBe('is_admin, is_super_admin');
+        return { eq: (column: string, value: string) => {
+          expect([column, value]).toEqual(['id', mocks.user]);
+          return { is: (column: string, value: unknown) => {
+            expect([column, value]).toEqual(['deleted_at', null]);
+            return { maybeSingle: mocks.profile };
+          } };
+        } };
+      } };
+    },
   }),
 }));
 vi.mock('@/lib/payment/availability', () => ({ PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED: false }));
@@ -109,6 +121,13 @@ describe('POST /api/payment/orders', () => {
     const response = await request(JSON.stringify({ ...input, provider: 'portone', billingCountry: 'KR' }));
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+  it('keeps PortOne quote creation closed on a profile read error', async () => {
+    mocks.profile.mockResolvedValue({ data: null, error: { message: 'PRIVATE_PROFILE' } });
+    const response = await request(JSON.stringify({ ...input, provider: 'portone', billingCountry: 'KR' }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_ORDER_UNAVAILABLE' });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
   it('allows a super-admin to request a PortOne quote through the existing order RPC', async () => {

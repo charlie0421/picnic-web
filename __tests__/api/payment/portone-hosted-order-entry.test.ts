@@ -30,7 +30,19 @@ beforeEach(() => {
   mocks.getUser.mockResolvedValue({ data: { user: { id: USER } }, error: null });
   mocks.customerCheckout = true;
   mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: false }, error: null });
-  mocks.profileTable.mockImplementation(() => ({ select: () => ({ eq: () => ({ is: () => ({ maybeSingle: mocks.profile }) }) }) }));
+  mocks.profileTable.mockImplementation((table: string) => {
+    expect(table).toBe('user_profiles');
+    return { select: (columns: string) => {
+      expect(columns).toBe('is_admin, is_super_admin');
+      return { eq: (column: string, value: string) => {
+        expect([column, value]).toEqual(['id', USER]);
+        return { is: (column: string, value: unknown) => {
+          expect([column, value]).toEqual(['deleted_at', null]);
+          return { maybeSingle: mocks.profile };
+        } };
+      } };
+    } };
+  });
   mocks.session.mockResolvedValue({ auth: { getUser: mocks.getUser }, from: mocks.profileTable });
   mocks.deps.mockReturnValue({ marker: 'deps' });
   for (const fn of [mocks.confirm, mocks.status, mocks.lookup]) fn.mockResolvedValue({ state: 'PENDING', orderId: ORDER });
@@ -68,6 +80,18 @@ describe('PortOne hosted order HTTP boundary', () => {
     mocks.customerCheckout = false;
     mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
     expect((await createPortOneHostedOrderHandler('checkout')(request('{}'), params)).status).toBe(200);
+  });
+  it('allows a plain admin to submit a confirmation in administrator-only mode', async () => {
+    mocks.customerCheckout = false;
+    mocks.profile.mockResolvedValue({ data: { is_admin: true, is_super_admin: false }, error: null });
+    expect((await createPortOneHostedOrderHandler('confirm')(request(CONFIRM, {}, 'confirm'), params)).status).toBe(200);
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+  });
+  it('blocks checkout if the active profile is missing', async () => {
+    mocks.customerCheckout = false;
+    mocks.profile.mockResolvedValue({ data: null, error: null });
+    expect((await createPortOneHostedOrderHandler('checkout')(request('{}'), params)).status).toBe(409);
+    expect(mocks.deps).not.toHaveBeenCalled();
   });
   it('keeps checkout closed when the admin profile lookup fails', async () => {
     mocks.customerCheckout = false;

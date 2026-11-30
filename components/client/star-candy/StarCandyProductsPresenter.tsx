@@ -158,13 +158,12 @@ export function StarCandyProductsPresenter({
       }
       return;
     }
-    // Wait for the profile and opt-in. The owner's server lookup decides; another account gets a closed result.
-    if (!hostedCheckoutAllowed) return;
+    // The order's owner can check its status after losing checkout access.
     processedReturn.current = order;
     // Best effort: cleanup may fail. The sticky source and the processed marker do not depend on it.
     clearHostedResume(storage);
     setPortOneResumeOrderId(order);
-  }, [isInitialized, user, hostedCheckoutAllowed, returnSeen, pathname, currentLanguage, router, showLoginRequired]);
+  }, [isInitialized, user, returnSeen, pathname, currentLanguage, router, showLoginRequired]);
   const productName = (productId: string) => {
     const product = products.find(item => item.id.toUpperCase() === productId.toUpperCase());
     const name = product ? getSafeLocalizedString(product.product_name, currentLanguage) : '';
@@ -341,6 +340,13 @@ export function StarCandyProductsPresenter({
                 </Link>
                 로 요청해 주세요.
               </li>
+              <li>
+                • 자세한 조건은{' '}
+                <Link href='/ko/terms' className='text-primary hover:underline font-medium'>
+                  {t('terms_of_service')}
+                </Link>
+                에서 확인할 수 있습니다.
+              </li>
             </>
           ) : (
             <li>
@@ -370,8 +376,8 @@ export function StarCandyProductsPresenter({
 
       {portOneTestAvailable && portOneSelection?.actor === user.id &&
         <PortOneTestCheckout key={user.id} userId={user.id} productId={portOneSelection.product} onClose={() => setPortOneSelection(null)} />}
-      {user && hostedCheckoutAllowed && (portOneHostedProductId || portOneResumeOrderId) && (
-        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId}
+      {user && PORTONE_HOSTED_CHECKOUT_ENABLED && (portOneHostedProductId || portOneResumeOrderId) && (
+        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
           resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
           onClose={() => { closePortOneHostedCheckout(); setPortOneResumeOrderId(null); }} />
       )}
