@@ -3,13 +3,12 @@
 import { useEffect, useId, useState } from 'react';
 import Image from 'next/image';
 import { Activity, BarChart3, Building2, Globe2, Info, LockKeyhole, RefreshCw, Sparkles, Users } from 'lucide-react';
-import { chartFreshness, DEFAULT_CHART_FILTERS, parseChartSnapshot, type ChartCell, type ChartFilters, type ChartMetric, type ChartSnapshot } from '@/lib/charts/contract';
+import { chartFreshness, DEFAULT_CHART_FILTERS, parseChartSnapshot, PUBLIC_CHART_METRICS, type ChartCell, type ChartFilters, type ChartMetric, type ChartSnapshot } from '@/lib/charts/contract';
 import { fandomDetailHref } from '@/lib/charts/fandom';
 import type { ChartCopy } from '@/lib/charts/copy';
 import styles from './charts.module.css';
 
 type Result = { key: string; state: 'loading' | 'error' | 'loaded'; snapshot?: ChartSnapshot };
-const metrics: ChartMetric[] = ['voters', 'votes', 'purchaser_voters'];
 
 export default function ChartDashboard({ locale, copy: c, explorerLabel, syntheticPreview = false }: { locale: string; copy: ChartCopy; explorerLabel?: string; syntheticPreview?: boolean }) {
   const [filters, setFilters] = useState<ChartFilters>(DEFAULT_CHART_FILTERS);
@@ -57,14 +56,17 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
     return () => clearInterval(timer);
   }, []);
 
-  const change = <K extends keyof ChartFilters>(name: K, value: ChartFilters[K]) => setFilters(previous => ({ ...previous, [name]: value, ...(name === 'entity' && value === 'artist' ? { group_mode: 'direct', group_gender: 'all' } : {}) }));
+  const change = <K extends keyof ChartFilters>(name: K, value: ChartFilters[K]) => setFilters(previous => ({ ...previous, [name]: value, ...(name === 'entity' ? value === 'artist' ? { group_mode: 'direct', group_gender: 'all' } : { group_mode: 'member_rollup' } : {}) }));
   const textCell = (value?: ChartCell, growth = false) => !value ? '—' : value.status !== 'available' || value.value === null ? c[value.status === 'suppressed' ? 'suppressed' : 'unavailable'] : growth ? `${signed.format(value.value)}%` : number.format(value.value);
   const countryName = (code: string) => {
     if (code === 'ALL') return c.allCountries;
     if (code === 'UNKNOWN') return c.unknownCountry;
+    if (code === 'OTHER') return c.otherCountries;
     try { return new Intl.DisplayNames([locale], { type: 'region' }).of(code) || code; } catch { return code; }
   };
   const formatDate = (value: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value));
+  const pointDate = (point: { date: string; days: number }) => point.days === 1 ? formatDate(point.date) : `${formatDate(point.date)} – ${formatDate(lastDate(point))}`;
+  const weekly = snapshot?.series_granularity === 'week';
   const lastDay = snapshot ? new Date(Date.parse(snapshot.period.end) - 86400000).toISOString().slice(0, 10) : null;
   const stale = !!(snapshot?.refresh_due_at && clock !== null && clock > Date.parse(snapshot.refresh_due_at));
   const max = Math.max(1, ...(snapshot?.rankings ?? []).map(row => row.value.status === 'available' ? row.value.value ?? 0 : 0));
@@ -100,7 +102,7 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
             <label><span><Globe2 size={15} aria-hidden="true" />{c.country}</span><select value={filters.country} onChange={e => change('country', e.target.value)}>{countries.map(code => <option key={code} value={code}>{countryName(code)}</option>)}</select></label>
             <label><span>{c.period}</span><select value={filters.days} onChange={e => change('days', Number(e.target.value) as ChartFilters['days'])}>{periods.map(days => <option key={days} value={days}>{c.days.replace('{days}', String(days))}</option>)}</select></label>
             <label><span>{c.entity}</span><select value={filters.entity} onChange={e => change('entity', e.target.value as ChartFilters['entity'])}><option value="artist">{c.artist}</option><option value="group">{c.group}</option></select></label>
-            <label><span>{c.metric}</span><select value={filters.metric} onChange={e => change('metric', e.target.value as ChartMetric)}>{metrics.map(metric => <option key={metric} value={metric}>{c[metric]}</option>)}</select></label>
+            <label><span>{c.metric}</span><select value={filters.metric} onChange={e => change('metric', e.target.value as ChartMetric)}>{PUBLIC_CHART_METRICS.map(metric => <option key={metric} value={metric}>{c[metric]}</option>)}</select></label>
           </div>
           {filters.entity === 'group' && <div className={styles.groupFilters}>
             <fieldset><legend>{c.groupMode}</legend>{(['direct', 'member_rollup'] as const).map(mode => <label key={mode}><input type="radio" name="group-mode" value={mode} checked={filters.group_mode === mode} onChange={() => change('group_mode', mode)} />{mode === 'direct' ? c.direct : c.memberRollup}</label>)}</fieldset>
@@ -108,6 +110,7 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
           </div>}
           <div className={styles.periodCaption}><span>{snapshot && lastDay ? `${formatDate(snapshot.period.start)} – ${formatDate(lastDay)} · UTC` : c.periodNote}</span><span>{filters.entity === 'artist' ? c.artistNote : c.groupNote}</span></div>
           {snapshot?.published_at && snapshot.country_basis && <p className={styles.dailyNote}>{snapshot.country_basis === 'profile_at_publication' ? c.profileCountryNote : c.countryNote}</p>}
+          {filters.country === 'OTHER' && <p className={styles.dailyNote}>{c.otherCountriesNote}</p>}
         </section>
 
         <div aria-live="polite" aria-atomic="true" className={styles.status}>
@@ -120,10 +123,10 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
 
         <p className={styles.dailyNote}>{c.precision}</p>
         <section className={styles.stats} aria-label={c.metric} aria-busy={state === 'loading'}>
-          {[...metrics, 'growth_pct' as const].map((metric, index) => <article key={metric} className={index === 0 ? styles.statPrimary : styles.stat}>
-            <span className={styles.statLabel}>{index === 0 ? <Users size={17} aria-hidden="true" /> : index === 3 ? <Activity size={17} aria-hidden="true" /> : <BarChart3 size={17} aria-hidden="true" />}{metric === 'growth_pct' ? c.growth : c[metric]}</span>
+          {[...PUBLIC_CHART_METRICS, 'growth_pct' as const].map((metric, index) => <article key={metric} className={index === 0 ? styles.statPrimary : styles.stat}>
+            <span className={styles.statLabel}>{index === 0 ? <Users size={17} aria-hidden="true" /> : metric === 'growth_pct' ? <Activity size={17} aria-hidden="true" /> : <BarChart3 size={17} aria-hidden="true" />}{metric === 'growth_pct' ? c.growth : c[metric]}</span>
             <strong>{textCell(snapshot?.summary[metric], metric === 'growth_pct')}</strong>
-            <span className={styles.statNote}>{metric === 'voters' ? c.votersNote : metric === 'purchaser_voters' ? c.purchaserNote : metric === 'growth_pct' ? c.growthNote : c.votes}</span>
+            <span className={styles.statNote}>{metric === 'voters' ? c.votersNote : metric === 'purchaser_voters' ? c.purchaserNote : c.growthNote}</span>
           </article>)}
         </section>
 
@@ -140,11 +143,11 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
           </section>
 
           <section className={styles.panel}>
-            <div className={styles.panelHeader}><div><span className={styles.sectionKicker}>FAN MOMENTUM</span><h2>{c.trend}</h2></div><Activity size={21} aria-hidden="true" /></div>
+            <div className={styles.panelHeader}><div><span className={styles.sectionKicker}>FAN MOMENTUM</span><h2>{weekly ? c.trendWeekly : c.trend}</h2></div><Activity size={21} aria-hidden="true" /></div>
             <p className={styles.trendMetric}>{selectedLabel}</p>
-            <Trend series={snapshot?.series ?? []} label={c.trend} locale={locale} empty={state === 'loading' ? c.loading : c.noTrend} />
-            <p className={styles.dailyNote}>{c.dailyNote}</p>
-            {!!snapshot?.series.length && <details className={styles.trendDetails}><summary>{c.trendTable}</summary><div className={styles.tableScroll} tabIndex={0} role="region" aria-label={c.trendTable}><table><thead><tr><th scope="col">{c.date} UTC</th><th scope="col">{selectedLabel}</th></tr></thead><tbody>{snapshot.series.map(point => <tr key={point.date}><th scope="row">{formatDate(point.date)}</th><td>{textCell(point.value)}</td></tr>)}</tbody></table></div></details>}
+            <Trend series={snapshot?.series ?? []} label={weekly ? c.trendWeekly : c.trend} locale={locale} empty={state === 'loading' ? c.loading : weekly ? c.noTrendWeekly : c.noTrend} />
+            <p className={styles.dailyNote}>{weekly ? c.weeklyNote : c.dailyNote}</p>
+            {!!snapshot?.series.length && <details className={styles.trendDetails}><summary>{c.trendTable}</summary><div className={styles.tableScroll} tabIndex={0} role="region" aria-label={c.trendTable}><table><thead><tr><th scope="col">{c.date} UTC</th><th scope="col">{selectedLabel}</th></tr></thead><tbody>{snapshot.series.map(point => <tr key={point.date}><th scope="row">{pointDate(point)}</th><td>{textCell(point.value)}</td></tr>)}</tbody></table></div></details>}
           </section>
         </div>
 
@@ -181,6 +184,8 @@ function SampleDistribution({ title, locale, rows }: {
   );
 }
 
+const lastDate = (point: { date: string; days: number }) => new Date(Date.parse(point.date) + (point.days - 1) * 86400000).toISOString().slice(0, 10);
+
 function Trend({ series, label, locale, empty }: { series: ChartSnapshot['series']; label: string; locale: string; empty: string }) {
   const id = useId();
   const points = series.filter(point => point.value.status === 'available' && point.value.value !== null);
@@ -197,10 +202,10 @@ function Trend({ series, label, locale, empty }: { series: ChartSnapshot['series
     {series.map((point, index) => {
       if (point.value.status !== 'available' || point.value.value === null) return null;
       const previous = series[index - 1];
-      const join = previous?.value.status === 'available' && previous.value.value !== null && Date.parse(point.date) - Date.parse(previous.date) === 86400000;
+      const join = previous?.value.status === 'available' && previous.value.value !== null && Date.parse(point.date) - Date.parse(previous.date) === previous.days * 86400000;
       return <g key={point.date}>{join && <line x1={x(previous.date)} y1={y(previous.value.value!)} x2={x(point.date)} y2={y(point.value.value)} stroke="#6d4ee8" strokeWidth="3" />}<circle cx={x(point.date)} cy={y(point.value.value)} r="4" fill="#6d4ee8" /></g>;
     })}
-    <text x="24" y="205" fontSize="12" fill="#655f76">{series[0].date}</text><text x="456" y="205" textAnchor="end" fontSize="12" fill="#655f76">{series[series.length - 1].date}</text>
+    <text x="24" y="205" fontSize="12" fill="#655f76">{series[0].date}</text><text x="456" y="205" textAnchor="end" fontSize="12" fill="#655f76">{lastDate(series[series.length - 1])}</text>
   </svg>;
 }
 

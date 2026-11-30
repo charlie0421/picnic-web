@@ -290,13 +290,20 @@ export function sampleMarketChart(filters: ChartFilters): ChartSnapshot {
     rankings.forEach((r, i) => {
         r.rank = i + 1;
     });
-    const series = (records[0]?.now.points ?? []).map((point, i) => ({
-        date: point.date,
+    // The same buckets as a publication: days, or 13 weeks that end with the period (the oldest one has 6 days).
+    const buckets = days === 90
+        ? Array.from({ length: 13 }, (_, i) => (i ? { from: 7 * i - 1, size: 7 } : { from: 0, size: 6 }))
+        : Array.from({ length: days }, (_, i) => ({ from: i, size: 1 }));
+    const key = filters.metric === 'votes' ? 'votes' : 'voters';
+    const series = !records.length ? [] : buckets.map(({ from, size }) => ({
+        date: records[0].now.points[from].date,
+        days: size,
         // The fixture has no daily split for verified purchasers.
         value:
             filters.metric === 'purchaser_voters'
                 ? unavailable
-                : n(sum(records.map((r) => r.now.points[i][filters.metric === 'votes' ? 'votes' : 'voters']))),
+                : n(Math.round(sum(records.flatMap((r) => r.now.points.slice(from, from + size).map((x) => x[key])))
+                    * (size > 1 && key === 'voters' ? distinct(size) : 1))),
     }));
     return {
         schema_version: 1,
@@ -315,6 +322,7 @@ export function sampleMarketChart(filters: ChartFilters): ChartSnapshot {
             growth_pct: growth(total(filters.metric), total(filters.metric, 'before')),
         },
         rankings,
+        series_granularity: days === 90 ? 'week' : 'day',
         series,
     };
 }

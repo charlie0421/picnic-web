@@ -2,6 +2,11 @@ import { SUPPORTED_LANGUAGES } from '@/config/settings';
 
 export type ChartMetric = 'voters' | 'votes' | 'purchaser_voters';
 export type ChartGender = 'male' | 'female' | 'mixed' | null;
+/**
+ * Metrics that the pages offer. Vote volume needs 10 fans in every country/day/artist bucket, so no public total exists yet.
+ * The API and the parser still know it.
+ */
+export const PUBLIC_CHART_METRICS: readonly ChartMetric[] = ['voters', 'purchaser_voters'];
 export interface ChartFilters {
   country: string;
   days: 7 | 30 | 90;
@@ -23,11 +28,14 @@ export interface ChartSnapshot {
   available_days: (7 | 30 | 90)[];
   summary: Record<ChartMetric | 'growth_pct', ChartCell>;
   rankings: { id: string; name: Record<string, string>; image_url?: string | null; entity: 'artist' | 'group'; gender: ChartGender; rank: number | null; value: ChartCell; growth_pct: ChartCell }[];
-  series: { date: string; value: ChartCell }[];
+  /** 'week' only for 90 days: 12 weeks of 7 days, and the oldest one has 6. `date` is the first UTC day of the point. */
+  series_granularity: 'day' | 'week';
+  series: { date: string; days: number; value: ChartCell }[];
 }
 
 export const DEFAULT_CHART_FILTERS: ChartFilters = { country: 'ALL', days: 7, entity: 'artist', group_mode: 'direct', group_gender: 'all', metric: 'voters' };
-const COUNTRY = /^(ALL|UNKNOWN|[A-Z]{2})$/;
+/** OTHER combines the countries below the publication threshold. */
+const COUNTRY = /^(ALL|OTHER|UNKNOWN|[A-Z]{2})$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY = 86400000;
 const isDays = (value: unknown): value is 7 | 30 | 90 => value === 7 || value === 30 || value === 90;
@@ -101,13 +109,16 @@ export function parseChartSnapshot(input: unknown, expected: ChartFilters): Char
     if (metricValue.status === 'suppressed') throw new Error('Suppressed ranking contains an identifier');
     return { id: row.id, name, image_url: catalogueImage(row.image_url), entity: row.entity as 'artist' | 'group', gender: row.gender as ChartGender, rank: row.rank as number | null, value: metricValue, growth_pct: cell(row.growth_pct, true) };
   });
+  const granularity = data.series_granularity ?? 'day';
+  if (granularity !== 'day' && granularity !== 'week') throw new Error('Unsupported chart series');
   const series: ChartSnapshot['series'] = suppressAll || data.status === 'empty' ? [] : data.series.slice(0, 90).map(value => {
-    const row = record(value), day = date(row.date);
-    if (day < start || day >= end) throw new Error('Chart point outside period');
-    return { date: day, value: cell(row.value) };
+    const row = record(value), day = date(row.date), days = row.days ?? 1;
+    if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < 1 || days > (granularity === 'week' ? 7 : 1)) throw new Error('Invalid chart point');
+    if (day < start || Date.parse(day) + days * DAY > Date.parse(end)) throw new Error('Chart point outside period');
+    return { date: day, days, value: cell(row.value) };
   });
-  if (new Set(rankings.map(row => row.id)).size !== rankings.length || series.some((point, index) => index > 0 && point.date <= series[index - 1].date)) throw new Error('Duplicate or unordered chart rows');
-  return { schema_version: 1, country_basis: countryBasis, status: data.status as ChartSnapshot['status'], published_at: published, refresh_due_at: due, period: { start, end, days: expected.days }, filters: { country: expected.country, entity: expected.entity, group_mode: expected.group_mode, group_gender: expected.group_gender, metric: expected.metric }, available_countries: Array.from(new Set(data.available_countries as string[])), available_days: Array.from(new Set(data.available_days as (7 | 30 | 90)[])), summary: cleanSummary, rankings, series };
+  if (new Set(rankings.map(row => row.id)).size !== rankings.length || series.some((point, index) => index > 0 && Date.parse(point.date) < Date.parse(series[index - 1].date) + series[index - 1].days * DAY)) throw new Error('Duplicate or unordered chart rows');
+  return { schema_version: 1, country_basis: countryBasis, status: data.status as ChartSnapshot['status'], published_at: published, refresh_due_at: due, period: { start, end, days: expected.days }, filters: { country: expected.country, entity: expected.entity, group_mode: expected.group_mode, group_gender: expected.group_gender, metric: expected.metric }, available_countries: Array.from(new Set(data.available_countries as string[])), available_days: Array.from(new Set(data.available_days as (7 | 30 | 90)[])), summary: cleanSummary, rankings, series_granularity: granularity, series };
 }
 
 export function chartHref(locale: string, hostname?: string): string {

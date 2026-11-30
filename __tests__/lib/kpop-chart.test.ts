@@ -67,6 +67,38 @@ describe('public chart boundary', () => {
     input.series[0].date = '2026-11-25';
     expect(() => parseChartSnapshot(input, filters)).toThrow();
   });
+  it('accepts the combined country of small markets as a filter and an option', () => {
+    expect(parseChartFilters(new URLSearchParams('country=OTHER'))?.country).toBe('OTHER');
+    expect(parseChartFilters(new URLSearchParams('country=OTHERS'))).toBeNull();
+    const input = { ...fixture(), available_countries: ['ALL', 'KR', 'OTHER', 'UNKNOWN'] };
+    expect(parseChartSnapshot(input, filters).available_countries).toContain('OTHER');
+  });
+  it('keeps daily points at one day and rejects a longer daily point', () => {
+    const parsed = parseChartSnapshot(fixture(), filters);
+    expect(parsed.series_granularity).toBe('day');
+    expect(parsed.series[0]).toEqual({ date: '2026-11-18', days: 1, value: available(10) });
+    expect(() => parseChartSnapshot({ ...fixture(), series: [{ date: '2026-11-18', days: 7, value: available(10) }] }, filters)).toThrow();
+  });
+  it('keeps the length of every weekly point of the 90-day window', () => {
+    const weekly = { ...filters, days: 90 } as const;
+    const end = Date.parse('2026-11-25');
+    const iso = (days: number) => new Date(end - days * 86400000).toISOString().slice(0, 10);
+    const series = Array.from({ length: 13 }, (_, i) => i === 0
+      ? { date: iso(90), days: 6, value: available(100) }
+      : { date: iso(7 * (13 - i)), days: 7, value: i === 5 ? { status: 'suppressed', value: 9 } : available(100 + i * 10) });
+    const input = { ...fixture(), series_granularity: 'week', filters: weekly, period: { start: iso(90), end: '2026-11-25', days: 90 }, series };
+    const parsed = parseChartSnapshot(input, weekly);
+    expect(parsed.series_granularity).toBe('week');
+    expect(parsed.series).toHaveLength(13);
+    expect(parsed.series.map(point => point.days)).toEqual([6, ...Array(12).fill(7)]);
+    expect(parsed.series[5].value).toEqual({ status: 'suppressed', value: null });
+    const overlap = series.map((point, i) => i === 1 ? { ...point, date: iso(86) } : point);
+    expect(() => parseChartSnapshot({ ...input, series: overlap }, weekly)).toThrow();
+    const beyond = series.map((point, i) => i === 12 ? { ...point, date: iso(3) } : point);
+    expect(() => parseChartSnapshot({ ...input, series: beyond }, weekly)).toThrow();
+    expect(() => parseChartSnapshot({ ...input, series_granularity: 'month' }, weekly)).toThrow();
+    expect(() => parseChartSnapshot({ ...input, series: [{ date: iso(90), days: 0, value: available(1) }] }, weekly)).toThrow();
+  });
   it('routes only the exact chart host and preserves local/preview navigation', () => {
     expect(chartHostPath('chart.picnic.fan', '/ko', 'en')).toBe('/ko/charts');
     expect(chartHostPath('chart.picnic.fan', '/', 'ja')).toBe('/ja/charts');

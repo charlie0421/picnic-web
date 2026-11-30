@@ -135,7 +135,7 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
     const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
     const regions = new Intl.DisplayNames([locale], { type: 'region' });
     const market = (code: string) =>
-        code === 'ALL' ? c.allCountries : code === 'UNKNOWN' ? c.unknownCountry : regions.of(code) || code;
+        code === 'ALL' ? c.allCountries : code === 'UNKNOWN' ? c.unknownCountry : code === 'OTHER' ? c.otherCountries : regions.of(code) || code;
     const cell = (v?: ChartCell, k?: FandomMetric) =>
         !v || v.status !== 'available' || v.value === null
             ? c[v?.status === 'suppressed' ? 'suppressed' : 'unavailable']
@@ -277,7 +277,7 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                         value={selected.country}
                                         onChange={(e) => navigate({ country: e.target.value })}
                                     >
-                                        {['ALL', 'UNKNOWN', ...isoCountries].map((x) => (
+                                        {['ALL', 'OTHER', 'UNKNOWN', ...isoCountries].map((x) => (
                                             <option key={x} value={x}>
                                                 {market(x)}
                                             </option>
@@ -416,7 +416,7 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                             )}
                                             <dl>
                                                 {g.keys
-                                                    .filter((k) => company || k !== 'paid_units')
+                                                    .filter((k) => company || (k !== 'paid_units' && k !== 'votes'))
                                                     .map((k) => (
                                                         <div key={k}>
                                                             <dt>{metric(k)}</dt>
@@ -467,7 +467,7 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                                         <tr>
                                                             <th>{c.date}</th>
                                                             <th>{c.voters}</th>
-                                                            <th>{c.votes}</th>
+                                                            {company && <th>{c.votes}</th>}
                                                         </tr>
                                                     </thead>
                                                     <tbody>
@@ -475,7 +475,7 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                                             <tr key={d.date}>
                                                                 <th>{d.date}</th>
                                                                 <td>{cell(d.voters)}</td>
-                                                                <td>{cell(d.votes)}</td>
+                                                                {company && <td>{cell(d.votes)}</td>}
                                                             </tr>
                                                         ))}
                                                     </tbody>

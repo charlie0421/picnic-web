@@ -71,6 +71,17 @@ describe('fictional market chart', () => {
         expect(images.size).toBe(32);
     });
 
+    it('groups the 90-day series into the published weeks', () => {
+        const f = { country: 'ALL', days: 90, entity: 'artist', group_mode: 'direct', group_gender: 'all', metric: 'voters' } as const;
+        const snapshot = parseChartSnapshot(sampleMarketChart(f), f);
+        expect(snapshot.series_granularity).toBe('week');
+        expect(snapshot.series.map((x) => x.days)).toEqual([6, ...Array(12).fill(7)]);
+        expect(snapshot.series[0].date).toBe(snapshot.period.start);
+        const last = snapshot.series[12];
+        expect(Date.parse(last.date) + last.days * 86400000).toBe(Date.parse(snapshot.period.end));
+        expect(snapshot.series.every((x) => x.value.status === 'available')).toBe(true);
+        expect(parseChartSnapshot(sampleMarketChart({ ...f, days: 30 }), { ...f, days: 30 }).series_granularity).toBe('day');
+    });
     it('ranks with the same numbers that the fandom report shows', () => {
         for (const change of [{ country: 'KR', group_gender: 'male', group_mode: 'member_rollup' }, { entity: 'artist', country: 'JP', days: 7, metric: 'votes' }] as Partial<ChartFilters>[]) {
             const filters = { ...base, ...change };

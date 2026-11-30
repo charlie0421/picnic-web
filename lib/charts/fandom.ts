@@ -60,7 +60,7 @@ export interface FandomReport {
     net_amounts: Money[];
     campaigns: { id: string; name: string; shared: boolean }[];
 }
-const country = /^(ALL|UNKNOWN|[A-Z]{2})$/;
+const country = /^(ALL|OTHER|UNKNOWN|[A-Z]{2})$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const date = /^\d{4}-\d{2}-\d{2}$/;
 const none: ChartCell = { status: 'unavailable', value: null };

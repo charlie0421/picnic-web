@@ -80,6 +80,58 @@ describe('public chart experience', () => {
     await screen.findByRole('button', { name: copy.retry });
     expect(screen.queryByText('Test Artist')).toBeNull();
   });
+  it('draws weekly points of the 90-day window as one line and labels each week', async () => {
+    const end = Date.parse(new Date().toISOString().slice(0, 10));
+    const iso = (days: number) => new Date(end - days * 86400000).toISOString().slice(0, 10);
+    const base = fixture();
+    const weekly = {
+      ...base, series_granularity: 'week', filters: base.filters, period: { start: iso(90), end: iso(0), days: 90 },
+      series: Array.from({ length: 13 }, (_, i) => ({ date: i === 0 ? iso(90) : iso(7 * (13 - i)), days: i === 0 ? 6 : 7, value: i === 6 ? { status: 'suppressed', value: null } : { status: 'available', value: 100 } })),
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(base)).mockResolvedValueOnce(Response.json(weekly)));
+    const { container } = render(<ChartDashboard locale="en" copy={copy} />);
+    await screen.findByText('Test Artist');
+    expect(screen.getByRole('heading', { name: copy.trend })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(copy.period), { target: { value: '90' } });
+    await screen.findByRole('heading', { name: copy.trendWeekly });
+    // 12 visible points: the hidden week breaks the line once, so 5 + 5 segments remain.
+    expect(container.querySelectorAll('svg[role="img"] circle')).toHaveLength(12);
+    expect(container.querySelectorAll('svg[role="img"] line[stroke-width="3"]')).toHaveLength(10);
+    expect(screen.getByText(copy.weeklyNote)).toBeInTheDocument();
+    expect(screen.queryByText(copy.dailyNote)).toBeNull();
+    const table = screen.getByRole('region', { name: copy.trendTable, hidden: true });
+    expect(within(table).getAllByRole('rowheader', { hidden: true })[0].textContent).toContain('–');
+  });
+  it('names the combined country and explains it when it is selected', async () => {
+    const base = { ...fixture(), available_countries: ['ALL', 'KR', 'OTHER', 'UNKNOWN'] };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(base)).mockResolvedValueOnce(Response.json({ ...base, filters: { ...base.filters, country: 'OTHER' } })));
+    render(<ChartDashboard locale="en" copy={copy} />);
+    await screen.findByText('Test Artist');
+    expect(screen.getByRole('option', { name: copy.otherCountries })).toHaveValue('OTHER');
+    expect(screen.queryByText(copy.otherCountriesNote)).toBeNull();
+    fireEvent.change(screen.getByLabelText(copy.country), { target: { value: 'OTHER' } });
+    await screen.findByText('Test Artist');
+    expect(screen.getByText(copy.otherCountriesNote)).toBeInTheDocument();
+  });
+  it('leaves out vote volume, which the first publication cannot release', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(fixture())));
+    render(<ChartDashboard locale="en" copy={copy} />);
+    await screen.findByText('Test Artist');
+    expect(within(screen.getByLabelText(copy.metric, { selector: 'select' })).queryByRole('option', { name: copy.votes })).toBeNull();
+    expect(screen.queryByText(copy.votes)).toBeNull();
+    expect(screen.getAllByText(copy.purchaser_voters).length).toBeGreaterThan(0);
+  });
+  it('opens groups with the member total, the aggregation that has public results', async () => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json(fixture()));
+    vi.stubGlobal('fetch', fetcher);
+    render(<ChartDashboard locale="en" copy={copy} />);
+    await screen.findByText('Test Artist');
+    fireEvent.change(screen.getByLabelText(copy.entity), { target: { value: 'group' } });
+    expect(screen.getByRole('radio', { name: copy.memberRollup })).toBeChecked();
+    expect(String(fetcher.mock.calls.at(-1)?.[0])).toContain('group_mode=member_rollup');
+    fireEvent.change(screen.getByLabelText(copy.entity), { target: { value: 'artist' } });
+    expect(String(fetcher.mock.calls.at(-1)?.[0])).toContain('group_mode=direct');
+  });
   it('always offers a same-origin localized inquiry route', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(fixture())));
     render(<ChartDashboard locale="ko" copy={copy} />);
