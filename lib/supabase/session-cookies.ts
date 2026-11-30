@@ -211,16 +211,36 @@ export function resolveSessionCookies(pairs: CookiePair[]): SessionCookies {
 /** @supabase/supabase-js 가 쓰는 세션 이름: `sb-<호스트의 첫 마디>-auth-token` */
 export const sessionKeyOf = (supabaseUrl: string) => `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
 
-/** 고른 세션의 access token. 세션 이름 하나만 본다. */
-export function accessTokenOf(session: SessionCookies, key: string): string | null {
-  let text = session.values.get(key) ?? '';
-  for (let index = 0; !session.values.has(key) && session.values.has(`${key}.${index}`); index += 1) text += session.values.get(`${key}.${index}`);
+/** 쿠키 값(조각이면 이어 붙인 것)에서 세션 이름 하나의 세션을 읽는다. */
+function sessionOf(values: Map<string, string>, key: string): Record<string, unknown> | null {
+  let text = values.get(key) ?? '';
+  for (let index = 0; !values.has(key) && values.has(`${key}.${index}`); index += 1) text += values.get(`${key}.${index}`);
   try {
-    const token = JSON.parse(decodeValue(text)).access_token;
-    return typeof token === 'string' ? token : null;
+    const session = JSON.parse(decodeValue(text));
+    return typeof session?.access_token === 'string' ? session : null;
   } catch {
     return null;
   }
+}
+
+/** 고른 세션의 access token. 세션 이름 하나만 본다. */
+export const accessTokenOf = (session: SessionCookies, key: string): string | null =>
+  (sessionOf(session.values, key)?.access_token as string | undefined) ?? null;
+
+/**
+ * 조각으로 나뉜 새 세션을 쓰는 동안 잠깐 둘, 자격 정보만 담은 쿠키 하나. 조각은 하나씩 쓰이고, 새 첫 조각과 옛 뒷조각이
+ * 이어지지 않으면 그사이 온전한 세션은 `.picnic.fan` 의 오래전 사본뿐이다. 이것을 먼저 쓰면 항상 새 세션이 읽힌다.
+ */
+export function stagedSession(cookies: CookieWrite[]): CookieWrite | null {
+  const live = cookies.filter((cookie) => isSessionCookie(cookie.name) && cookie.value);
+  const key = live.length > 1 ? SESSION_NAME.exec(live[0].name)![1] : null;
+  const session = key && sessionOf(new Map(live.map(({ name, value }): [string, string] => [name, value])), key);
+  if (!key || !session) return null;
+  const { access_token, token_type, expires_in, expires_at, refresh_token, user } = session;
+  const compact = { access_token, token_type, expires_in, expires_at, refresh_token, user: { id: (user as { id?: unknown } | undefined)?.id } };
+  const bytes = new TextEncoder().encode(JSON.stringify(compact));
+  const base64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+  return { name: key, value: `base64-${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`, options: live[0].options };
 }
 
 export function serializeCookie({ name, value, options = {} }: CookieWrite): string {

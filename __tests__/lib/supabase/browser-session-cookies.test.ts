@@ -151,6 +151,46 @@ describe('browser session cookies: reading and renewing', () => {
     }
   }
 
+  for (const currentScope of ['host', 'shared'] as const) {
+    it(`a new first chunk that no old chunk completes never exposes the older copy (current is ${currentScope})`, () => {
+      // 옛 두 사본의 뒷조각은 닫는 괄호뿐이고, 새 세션의 첫 조각은 글자 안에서 끝난다
+      const closing = (name: string, expiry: number) => {
+        for (let padding = 1500; padding < 2400; padding += 1) {
+          const value = session(name, expiry, { padding });
+          const { padding: text, ...user } = value.user;
+          const pairs = cookiePairs({ ...value, user: { ...user, padding: text, last: {} } });
+          if (pairs.length === 2 && pairs[1][1].length < 6) return pairs;
+        }
+        throw new Error('no such padding');
+      };
+      const [stale, current] = [closing('stale', nowSeconds() - 600), closing('current', nowSeconds() - 60)];
+      const renewed = session('renewed', nowSeconds() + 3600, { padding: 4000 });
+      const keep = cookiePairs(renewed);
+      for (const [name, value] of stale) set(name, value, currentScope === 'host' ? 'shared' : 'host');
+      for (const [name, value] of current) set(name, value, currentScope);
+      expect(accessTokenOf(resolveSessionCookies(parseCookiePairs([`${keep[0][0]}=${keep[0][1]}`, `${stale[1][0]}=${stale[1][1]}`].join('; '))), STORAGE_KEY)).toBeNull();
+      const tokens: (string | null)[] = [];
+      const { setAll } = createBrowserSessionCookies(spy(() => tokens.push(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY))), window.location);
+      setAll(keep.map(([name, value]) => ({ name, value, options: { path: '/' } })));
+      expect(tokens.every((token) => token === renewed.access_token)).toBe(true);
+      expect(tokens.length).toBeGreaterThan(keep.length);
+      expect(hostOnlyAfterDroppingShared()).toEqual(keep.map(([name]) => name));
+    });
+  }
+
+  it('leaves no staged cookie behind and stages nothing for one cookie, a verifier or a sign-out', () => {
+    const written: string[] = [];
+    const { setAll } = createBrowserSessionCookies(spy((line) => written.push(line.split(';')[0].split('=')[0])), window.location);
+    setAll([{ name: STORAGE_KEY, value: encoded(session('one', nowSeconds() + 3600)), options: { path: '/' } }]);
+    expect(written).toEqual([STORAGE_KEY, STORAGE_KEY]);
+    written.length = 0;
+    setAll([{ name: VERIFIER_KEY, value: 'v', options: { path: '/' } }]);
+    setAll([{ name: STORAGE_KEY, value: '', options: { path: '/', maxAge: 0 } }]);
+    expect(written.filter((name) => name === STORAGE_KEY)).toHaveLength(2);
+    setAll(cookiePairs(session('two', nowSeconds() + 3600, { padding: 4000 })).map(([name, value]) => ({ name, value, options: { path: '/' } })));
+    expect(names()).not.toContain(STORAGE_KEY);
+  });
+
   it('writes Secure host-only cookies first and then expires the shared copy', () => {
     const written: string[] = [];
     const { setAll } = createBrowserSessionCookies(spy((line) => written.push(line)), window.location);
