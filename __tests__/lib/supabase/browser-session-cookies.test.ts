@@ -107,13 +107,27 @@ describe('browser session cookies: reading and renewing', () => {
     expect(hostOnlyAfterDroppingShared()).toEqual([`${STORAGE_KEY}.0`, `${STORAGE_KEY}.1`]);
   });
 
-  it('removes the chunks of a longer old session when it renews', async () => {
+  it('a renewal of the same account leaves its older host-only names, and they are never read', async () => {
     put(session('old', nowSeconds() - 900, { padding: 7000 }), 'host');
     put(session('current', nowSeconds() - 60, { padding: 4000 }), 'shared');
     await client().auth.getSession();
     expect(server.refreshed).toEqual(['current']);
+    expect(hostOnlyAfterDroppingShared()).toContain(STORAGE_KEY);
+    const { data } = await client().auth.getSession();
+    expect(data.session?.refresh_token).toBe('rotated-1');
+    expect(server.refreshed).toEqual(['current']);
+    await client().auth.signOut({ scope: 'local' });
+    expect(names()).toEqual([]);
+  });
+
+  it.each([0, 4000, 7000])('a login as another account leaves nothing of the old one, padding %s', async (padding) => {
+    const other = '00000000-0000-0000-0000-0000000000aa';
+    put(session('other-host', nowSeconds() + 600, { padding, userId: other }), 'host');
+    put(session('other-shared', nowSeconds() + 60, { padding: 4000, userId: other }), 'shared');
+    set(VERIFIER_KEY, encoded('login-in-progress'), 'host');
+    await client().auth.exchangeCodeForSession('oauth-code');
     expect(names()).toEqual([STORAGE_KEY]);
-    expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
+    expect(document.cookie).toContain(encoded(JSON.parse(Buffer.from(stored(STORAGE_KEY)[0].split('base64-')[1], 'base64url').toString('utf8'))));
   });
 
   it('opening a client never writes: it cannot put an older session back', () => {
@@ -146,7 +160,8 @@ describe('browser session cookies: reading and renewing', () => {
         expect(new Set(seen).has('renewed')).toBe(true);
         expect(seen.filter((token) => token !== 'renewed' && token !== 'current')).toEqual([]);
         expect(seen[seen.length - 1]).toBe('renewed');
-        expect(hostOnlyAfterDroppingShared()).toEqual(keep.map(([name]) => name));
+        expect(hostOnlyAfterDroppingShared()).toEqual(expect.arrayContaining(keep.map(([name]) => name)));
+        expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(renewed.access_token);
       });
     }
   }
@@ -192,7 +207,8 @@ describe('browser session cookies: reading and renewing', () => {
     expect(names()).not.toContain(STAGED);
   });
 
-  it('the end of a renewal does not delete the login that another tab has just finished', () => {
+  it.each([null, 0, 4000])('the end of a renewal does not delete the login that another tab has just finished (old shared copy: %s)', (oldShared) => {
+    if (oldShared !== null) put(session('stale', nowSeconds() - 600, { padding: oldShared }), 'shared');
     put(session('current', nowSeconds() - 60, { padding: 4000 }), 'host');
     const renewed = cookiePairs(session('renewed', nowSeconds() + 3600, { padding: 4000 }));
     const login = session('login-of-another-tab', nowSeconds() + 7200);
@@ -204,7 +220,8 @@ describe('browser session cookies: reading and renewing', () => {
       for (const [name] of renewed) document.cookie = `${name}=; Path=/; Max-Age=0`;
       put(login, 'host');
     }), window.location);
-    setAll(renewed.map(([name, value]) => ({ name, value, options: { path: '/' } })));
+    const gone = oldShared === 0 ? [{ name: STORAGE_KEY, value: '', options: { path: '/', maxAge: 0 } }] : [];
+    setAll([...gone, ...renewed.map(([name, value]) => ({ name, value, options: { path: '/' } }))]);
     expect(done).toBe(true);
     expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(login.access_token);
     expect(names()).toEqual([STORAGE_KEY]);
@@ -224,9 +241,15 @@ describe('browser session cookies: reading and renewing', () => {
     const next = createBrowserSessionCookies(document, window.location);
     // SDK 는 새 세션을 쓰면서 보이던 다른 이름을 지운다
     const gone = next.getAll().map(({ name }) => name).filter((name) => name.startsWith(STORAGE_KEY) && name !== STORAGE_KEY);
-    next.setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), { name: STORAGE_KEY, value: encoded(session('later', nowSeconds() + 7200)), options: { path: '/' } }]);
-    expect(names()).toEqual([STORAGE_KEY]);
-    expect(hostOnlyAfterDroppingShared()).toEqual([STORAGE_KEY]);
+    const later = session('later', nowSeconds() + 7200);
+    next.setAll([...gone.map((name) => ({ name, value: '', options: { path: '/', maxAge: 0 } })), { name: STORAGE_KEY, value: encoded(later), options: { path: '/' } }]);
+    expect(names()).not.toContain(STAGED);
+    expect(accessTokenOf(resolveSessionCookies(parseCookiePairs(document.cookie)), STORAGE_KEY)).toBe(later.access_token);
+    // 같은 계정의 갱신이 남긴 이름까지 로그아웃이 지운다
+    const last = createBrowserSessionCookies(document, window.location);
+    last.setAll(last.getAll().map(({ name }) => ({ name, value: '', options: { path: '/', maxAge: 0 } })));
+    expect(names()).toEqual([]);
+    expect(hostOnlyAfterDroppingShared()).toEqual([]);
   });
 
   it('writes Secure host-only cookies first and then expires the shared copy', () => {

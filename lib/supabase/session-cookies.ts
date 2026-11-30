@@ -228,6 +228,29 @@ function sessionOf(values: Map<string, string>, key: string): Record<string, unk
   }
 }
 
+/** access token 이 말하는 계정. 읽을 수 없으면 null. */
+function accountOf(values: Map<string, string>, key: string): string | null {
+  try {
+    const token = sessionOf(values, key)?.access_token as string;
+    const { sub } = JSON.parse(decodeValue(`base64-${token.split('.')[1]}`));
+    return typeof sub === 'string' ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 같은 계정의 갱신에서 남는 이름의 삭제를 뺀다(브라우저). 남는 이름은 앞서 읽은 것이라, 그사이 다른 탭이 마친 로그인이
+ * 그 이름에 있을 수 있다. 남겨 두어도 더 오래된 사본이라 고르지 않는다. 다른 계정으로 바뀔 때와 로그아웃에서는 지운다.
+ */
+export function withoutObsoleteNames(session: SessionCookies, cookies: CookieWrite[]): CookieWrite[] {
+  const live = cookies.filter((cookie) => isSessionCookie(cookie.name) && cookie.value);
+  const key = live.length > 0 ? SESSION_NAME.exec(live[0].name)![1] : null;
+  const account = key && accountOf(new Map(live.map(({ name, value }): [string, string] => [name, value])), key);
+  if (!key || !account || accountOf(session.values, key) !== account) return cookies;
+  return cookies.filter((cookie) => cookie.value || !isCookieOf(cookie.name, key) || cookie.name === key + STAGED);
+}
+
 /** 고른 세션의 access token. 세션 이름 하나만 본다. */
 export const accessTokenOf = (session: SessionCookies, key: string): string | null =>
   (sessionOf(session.values, key)?.access_token as string | undefined) ?? null;

@@ -8,6 +8,7 @@ import {
   resolveSessionCookies,
   serializeCookie,
   stagedSession,
+  withoutObsoleteNames,
 } from './session-cookies';
 
 type FlowMethods = { initialize(): Promise<unknown>; exchangeCodeForSession: unknown; signInWithOAuth: unknown };
@@ -27,7 +28,7 @@ export function createBrowserSessionCookies(doc: Document, location: Location) {
     const plan = planSessionCookies(session, writes, location.hostname, secure);
     const staged = stagedSession(plan.cookies);
     if (staged) doc.cookie = serializeCookie(staged);
-    for (const cookie of plan.cookies) doc.cookie = serializeCookie(cookie);
+    for (const cookie of withoutObsoleteNames(session, plan.cookies)) doc.cookie = serializeCookie(cookie);
     for (const name of plan.expireShared) doc.cookie = expiredSharedCookie(name);
     if (staged) doc.cookie = serializeCookie({ ...staged, value: '', options: { ...staged.options, maxAge: 0 } });
   };
