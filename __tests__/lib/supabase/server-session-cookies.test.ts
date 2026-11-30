@@ -1,38 +1,42 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RequestCookies, ResponseCookies } from 'next/dist/server/web/spec-extension/cookies';
+import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
+import { MutableRequestCookiesAdapter, RequestCookiesAdapter, appendMutableCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { AuthServer, Browser, encoded, nowSeconds, session, STORAGE_KEY, SUPABASE_URL, VERIFIER_KEY } from '../../helpers/auth-session-fixture';
 
-/** 라우트 핸들러의 cookies(): 읽기는 같은 이름의 마지막 값, 쓰기는 응답에 이름마다 하나. */
+/** 라우트 핸들러의 cookies(): Next 와 같은 MutableRequestCookiesAdapter. 읽기는 마지막 값, 쓰기는 이름마다 하나이고 바로 보인다. */
 let requestHeaders: Headers;
-let responseHeaders: Headers;
-let overrides: Map<string, string>;
+let store: ReturnType<typeof MutableRequestCookiesAdapter.wrap>;
+let readOnly = false;
 vi.mock('next/headers', () => ({
   headers: async () => requestHeaders,
-  cookies: async () => {
-    const read = new RequestCookies(requestHeaders);
-    const write = new ResponseCookies(responseHeaders);
-    return {
-      get: (name: string) => (overrides.has(name) ? { name, value: overrides.get(name)! } : read.get(name)),
-      getAll: () => read.getAll(),
-      set: (cookie: never) => write.set(cookie),
-    };
-  },
+  cookies: async () => (readOnly ? RequestCookiesAdapter.seal(new RequestCookies(requestHeaders)) : store),
 }));
 
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
 
 let server: AuthServer;
-const open = (browser: Browser) => {
-  requestHeaders = new Headers({ host: new URL(browser.origin).host, cookie: browser.header() });
+/** 새 요청을 시작한다. */
+const request = (browser: Browser, extra: Record<string, string> = {}) => {
+  requestHeaders = new Headers({ host: new URL(browser.origin).host, cookie: browser.header(), ...extra });
+  store = MutableRequestCookiesAdapter.wrap(new RequestCookies(requestHeaders));
+};
+const open = (browser: Browser, extra: Record<string, string> = {}) => {
+  request(browser, extra);
   return createSupabaseServerClient();
+};
+/** 라우트 핸들러의 응답. Next 가 cookies() 의 쓰기를 합친다. */
+const respond = (browser: Browser) => {
+  const headers = new Headers();
+  appendMutableCookies(headers, store);
+  browser.receive({ headers });
+  return headers.getSetCookie();
 };
 
 beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', SUPABASE_URL);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-key');
-  responseHeaders = new Headers();
-  overrides = new Map();
+  readOnly = false;
   server = new AuthServer('current');
   vi.stubGlobal('fetch', vi.fn(server.fetch));
 });
@@ -51,11 +55,11 @@ describe('createSupabaseServerClient session cookies', () => {
       }
       const client = await open(browser);
       await client.auth.getSession();
-      browser.receive({ headers: responseHeaders });
+      const lines = respond(browser);
 
       expect(server.reused).toEqual([]);
       expect(server.refreshed).toEqual(['current']);
-      expect(responseHeaders.getSetCookie().join('\n')).not.toMatch(/domain=/i);
+      expect(lines.join('\n')).not.toMatch(/domain=/i);
 
       // 다음 요청도 새 토큰을 고른다(라우트 핸들러는 `.picnic.fan` 사본을 못 지운다).
       const again = await open(browser);
@@ -65,31 +69,79 @@ describe('createSupabaseServerClient session cookies', () => {
     });
   }
 
+  for (const padding of [0, 4000]) {
+    it(`two clients in one request use the refreshed session, padding ${padding}`, async () => {
+      server.padding = padding;
+      const browser = new Browser();
+      browser.put(session('stale', nowSeconds() - 600, { padding }), 'shared');
+      browser.put(session('current', nowSeconds() - 60, { padding }), 'host');
+      request(browser);
+      const user = await getServerUser();
+      await isWithdrawnUser(user!.id);
+      await (await createSupabaseServerClient()).auth.getSession();
+      expect(server.refreshed).toEqual(['current']);
+      expect(server.reused).toEqual([]);
+      respond(browser);
+      expect(browser.hostSession()?.refresh_token).toBe('rotated-1');
+    });
+  }
+
   it('reads the value middleware already refreshed in this request', async () => {
     const browser = new Browser();
     browser.put(session('old', nowSeconds() - 60, {}), 'host');
-    overrides.set(STORAGE_KEY, encoded(session('refreshed-by-middleware', nowSeconds() + 3600)));
-    const { data } = await (await open(browser)).auth.getSession();
+    request(browser);
+    store.set(STORAGE_KEY, encoded(session('refreshed-by-middleware', nowSeconds() + 3600)));
+    const { data } = await (await createSupabaseServerClient()).auth.getSession();
     expect(data.session?.refresh_token).toBe('refreshed-by-middleware');
     expect(server.refreshed).toEqual([]);
   });
 
-  it('a failed refresh in an API route does not remove the login verifier', async () => {
+  it('reads a session of more than five chunks', async () => {
+    const browser = new Browser();
+    browser.put(session('six', nowSeconds() + 3600, { padding: 13000 }), 'host');
+    expect(browser.scopes().length).toBeGreaterThanOrEqual(6);
+    const { data } = await (await open(browser)).auth.getSession();
+    expect(data.session?.refresh_token).toBe('six');
+  });
+
+  it('an API refresh of a shared-only session leaves a whole host-only session', async () => {
+    server.padding = 4000;
+    const browser = new Browser();
+    browser.put(session('current', nowSeconds() - 60, { padding: 4000 }), 'shared');
+    await (await open(browser, { 'x-forwarded-proto': 'https' })).auth.getSession();
+    const lines = respond(browser);
+    expect(lines.every((line) => /; Secure/i.test(line))).toBe(true);
+    expect(browser.hostSession()?.refresh_token).toBe('rotated-1');
+    expect(browser.hostSession()?.user.padding).toHaveLength(4000);
+  });
+
+  it('a failed refresh in an API route removes neither the session nor the login verifier', async () => {
     server = new AuthServer(null);
     vi.stubGlobal('fetch', vi.fn(server.fetch));
     const browser = new Browser();
     browser.put(session('revoked', nowSeconds() - 60, {}), 'host');
     browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const before = browser.scopes();
     await (await open(browser)).auth.getSession();
-    browser.receive({ headers: responseHeaders });
-    expect(browser.scopes()).toEqual([`${VERIFIER_KEY}@host`]);
+    expect(respond(browser)).toEqual([]);
+    expect(browser.scopes()).toEqual(before);
+  });
+
+  it('a Server Component reads the same copy and writes nothing', async () => {
+    const browser = new Browser();
+    browser.put(session('current', nowSeconds() + 3600, { padding: 4000 }), 'host');
+    browser.put(session('stale', nowSeconds() - 600, { padding: 4000 }), 'shared');
+    request(browser);
+    readOnly = true;
+    const { data } = await (await createSupabaseServerClient()).auth.getSession();
+    expect(data.session?.refresh_token).toBe('current');
   });
 
   it('a login started on the server writes its verifier host-only', async () => {
     const browser = new Browser();
     const client = await open(browser);
     await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: 'https://www.picnic.fan/auth/callback/google' } });
-    browser.receive({ headers: responseHeaders });
+    respond(browser);
     expect(browser.scopes(/verifier/).length).toBeGreaterThan(0);
     expect(browser.scopes(/verifier/).every((scope) => scope.endsWith('@host'))).toBe(true);
   });

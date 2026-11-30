@@ -243,10 +243,11 @@ describe('middleware — 기존 동작 불변', () => {
       expect(new URL(res.headers.get('location')!).pathname).toBe('/ko/login');
     });
 
-    it('로그인 페이지는 탈퇴 검사를 건너뛴다', async () => {
+    it('로그인 페이지에서는 탈퇴 계정의 세션만 끊고 redirect 하지 않는다', async () => {
       getClaimsMock.mockResolvedValue({ data: { claims: { sub: 'user-1' } }, error: null });
+      maybeSingleMock.mockResolvedValue({ data: { deleted_at: '2026-09-01T00:00:00Z' } });
       const res = await middleware(request('/ja/login'));
-      expect(maybeSingleMock).not.toHaveBeenCalled();
+      expect(signOutMock).toHaveBeenCalled();
       expect(res.headers.get('location')).toBeNull();
     });
 

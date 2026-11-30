@@ -1,11 +1,11 @@
 import { logSafeError } from '@/utils/log-safe-error';
 import type { Database } from '@/types/supabase';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createServerClient, type CookieOptions } from '@supabase/ssr'
+import { createServerClient } from '@supabase/ssr'
 import { cookies, headers } from 'next/headers'
 import { SupabaseAuthError } from './error'
 import { createClient, AuthSessionMissingError } from '@supabase/supabase-js'
-import { isVerifierCookie, parseCookiePairs, resolveSessionCookies } from './session-cookies'
+import { nextSessionCookies } from './next-session-cookies'
 
 export async function createSupabaseServerClient(): Promise<SupabaseClient<Database>> {
   const cookieStore = await cookies()
@@ -19,37 +19,11 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient<Datab
     throw new Error("NEXT_PUBLIC_SUPABASE_ANON_KEY is not set in environment variables.");
   }
 
-  // 같은 이름의 로그인 쿠키가 두 벌 오면 cookies() 는 마지막 것을 준다. 어디서나 같은 사본을 쓰도록 직접 고른다.
-  // 겹치지 않으면 cookies() 를 그대로 읽는다 — middleware 가 이 요청에서 갱신한 값은 거기에만 있다.
-  const session = resolveSessionCookies(parseCookiePairs((await headers()).get('cookie')));
-  // 로그인 쿠키는 호스트 전용으로만 쓴다(session-cookies.ts). 여기서는 `.picnic.fan` 사본을 만료시킬 수 없다 —
-  // cookies() 는 이름마다 하나만 쓴다. 남은 사본은 다음 페이지 요청과 브라우저가 정리하고, 그때까지 모두 새 사본을 고른다.
-  const write = (name: string, value: string, options: CookieOptions) => {
-    try {
-      cookieStore.set({ name, value, ...options });
-    } catch {
-      // Server Component 에서는 쓸 수 없다
-    }
-  };
-
   return createServerClient<Database>(
     supabaseUrl,
     supabaseAnonKey,
-    {
-      cookies: {
-        get(name: string) {
-          if (session.stale && session.names.has(name)) return session.values.get(name);
-          return cookieStore.get(name)?.value
-        },
-        set(name: string, value: string, options: CookieOptions) {
-          write(name, value, options);
-        },
-        remove(name: string, options: CookieOptions) {
-          // 검증값은 코드 교환만 지운다. 갱신에 실패한 API 요청이 진행 중인 로그인을 끊지 않게 한다.
-          if (!isVerifierCookie(name)) write(name, '', options);
-        },
-      },
-    }
+    // 사본이 겹쳐 와도 하나만 고르고, 호스트 전용으로 쓴다(next-session-cookies.ts).
+    { cookies: nextSessionCookies(cookieStore, await headers()) },
   )
 }
 

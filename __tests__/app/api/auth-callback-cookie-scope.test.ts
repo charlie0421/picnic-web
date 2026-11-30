@@ -119,6 +119,29 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(browser.header()).toBe(before);
   });
 
+  it('a login on another picnic.fan host returns to that host, where its session is', async () => {
+    const browser = new Browser('https://preview.picnic.fan');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser);
+    expect(response.headers.get('location')).toBe('https://preview.picnic.fan/ko/vote');
+    expect(browser.hostSession()?.refresh_token).toBe('login-1');
+  });
+
+  it.each(['attacker.example', 'evil.example/.picnic.fan', 'picnic.fan.evil.example', 'x@www.picnic.fan', ''])('a login with the Host header %s returns to the configured site', async (host) => {
+    const browser = new Browser();
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    requestHeaders = new Headers({ ...(host ? { host } : {}), cookie: browser.header() });
+    const response = await GET(new Request(`${SITE}/api/auth/callback?code=oauth-code&next=%2Fko%2Fvote`, { headers: requestHeaders }));
+    expect(response.headers.get('location')).toBe(`${SITE}/ko/vote`);
+  });
+
+  it.each(['/\\localhost/x', '/\\localhost', '//localhost/x', '/\t/localhost/x', '/\\www.picnic.fan:444/x', 'https://localhost/x'])('next=%s never leaves the site', async (next) => {
+    const browser = new Browser();
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser, next);
+    expect(new URL(response.headers.get('location')!).origin).toBe(SITE);
+  });
+
   it('a callback without a code goes to the login page too', async () => {
     requestHeaders = new Headers({ host: 'www.picnic.fan' });
     const response = await GET(new Request(`${SITE}/api/auth/callback`));

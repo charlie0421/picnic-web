@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cache } from "react";
 import type { CookieOptions } from "@supabase/ssr";
-import { isVerifierCookie, parseCookiePairs, resolveSessionCookies } from "@/lib/supabase/session-cookies";
+import { nextSessionCookies } from "@/lib/supabase/next-session-cookies";
 
 /**
  * 서버 환경 체크 - 엄격한 검증
@@ -19,50 +19,15 @@ function assertServerEnvironment() {
 }
 
 /**
- * 안전한 쿠키 스토어 생성 함수
+ * 로그인 쿠키. 다른 서버 코드와 같은 사본을 읽고 같은 규칙으로 쓴다(lib/supabase/next-session-cookies.ts).
+ * Request scope 밖이면 쿠키 없이 동작한다.
  */
-async function createSafeCookieStore() {
+async function createSafeCookies() {
   try {
     const { cookies, headers } = await import("next/headers");
-    
-    const cookieStore = await cookies();
-    // 같은 이름의 로그인 쿠키가 두 벌 오면 다른 서버 코드와 같은 사본을 읽는다(lib/supabase/session-cookies.ts).
-    const session = resolveSessionCookies(parseCookiePairs((await headers()).get("cookie")));
-    
-    return {
-      get: (name: string) => {
-        if (session.stale && session.names.has(name)) return session.values.get(name);
-        try {
-          const cookie = cookieStore.get(name);
-          return cookie?.value;
-        } catch (error) {
-          // Request scope 밖에서 호출된 경우 undefined 반환
-          return undefined;
-        }
-      },
-      set: (name: string, value: string, options?: CookieOptions) => {
-        try {
-          cookieStore.set(name, value, options);
-        } catch (error) {
-          // Request scope 밖에서는 무시
-        }
-      },
-      remove: (name: string, options?: CookieOptions) => {
-        if (isVerifierCookie(name)) return; // 검증값은 코드 교환만 지운다
-        try {
-          cookieStore.delete(name);
-        } catch (error) {
-          // Request scope 밖에서는 무시
-        }
-      },
-    };
+    return nextSessionCookies(await cookies(), await headers());
   } catch (error) {
-    // next/headers를 사용할 수 없는 환경에서는 빈 구현 반환
-    return {
-      get: () => undefined,
-      set: () => {},
-      remove: () => {},
-    };
+    return { getAll: () => [], setAll: () => {} };
   }
 }
 
@@ -73,24 +38,10 @@ async function createSafeCookieStore() {
 export const createClient = cache(async () => {
   assertServerEnvironment();
 
-  const cookieStore = await createSafeCookieStore();
-
   return createServerClient(
     process.env.SUPABASE_URL!,
     process.env.SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        get(name: string) {
-          return cookieStore.get(name);
-        },
-        set(name: string, value: string, options: CookieOptions) {
-          cookieStore.set(name, value, options);
-        },
-        remove(name: string, options: CookieOptions) {
-          cookieStore.remove(name, options);
-        },
-      },
-    },
+    { cookies: await createSafeCookies() },
   );
 });
 

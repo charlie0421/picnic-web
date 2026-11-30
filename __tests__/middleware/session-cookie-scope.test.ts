@@ -104,20 +104,61 @@ describe('middleware with two copies of the session cookie', () => {
     expect(forwarded).toContain('locale=ko');
   });
 
-  it('a revoked session is removed at both scopes, once, and the verifier stays', async () => {
+  it('a revoked session is left to the browser: a late response cannot delete the login of another tab', async () => {
     start(null);
     const browser = new Browser();
     browser.put(session('revoked-a', past() - 600, {}), 'shared');
     browser.put(session('revoked-b', past(), {}), 'host');
     browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
-    await visit(browser);
+    const before = browser.scopes();
+    const response = await visit(browser);
+    expect(server.refreshed).toEqual(['revoked-b']);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(browser.scopes()).toEqual(before);
+
+    // 응답이 늦게 도착하는 동안 다른 탭이 로그인한다
+    const late = await middleware(new NextRequest(`${SITE}/ko/media`, { headers: { host: 'www.picnic.fan', 'user-agent': UA, cookie: browser.header(), 'next-router-prefetch': '1' } }));
+    browser.put(session('new-login', future(), {}), 'host');
+    browser.receive(late);
+    expect(browser.hostSession()?.refresh_token).toBe('new-login');
+  });
+
+  it.each(['/ko/login', '/ko/login?error=auth_exchange_failed'])('a withdrawn account that reaches %s is signed out there', async (path) => {
+    start('current');
+    server.withdrawn = true;
+    const browser = new Browser();
+    browser.put(session('current', future(), { padding: 4000 }), 'shared');
+    const response = await visit(browser, path);
+    expect(response.headers.get('location')).toBeNull();
+    expect(browser.scopes()).toEqual([]);
+  });
+
+  it.each(['/auth/callback/google', '/auth/callback/google?error=access_denied'])('a withdrawn account that returns to %s without a code is signed out', async (path) => {
+    start('current');
+    server.withdrawn = true;
+    const browser = new Browser();
+    browser.put(session('current', future(), {}), 'host');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await visit(browser, path);
+    expect(new URL(response.headers.get('location')!).pathname).toMatch(/\/login$/);
     expect(browser.scopes(/auth-token(\.\d+)?$/)).toEqual([]);
     expect(browser.scopes(/verifier/)).toEqual([`${VERIFIER_KEY}@host`]);
+  });
 
-    const attempts = server.refreshed.length;
-    await visit(browser);
-    await visit(browser, '/ko/media');
-    expect(server.refreshed).toHaveLength(attempts);
+  it('an ordinary account on the login page stays signed in', async () => {
+    start('current');
+    const browser = new Browser();
+    browser.put(session('current', future(), {}), 'host');
+    await visit(browser, '/ko/login');
+    expect(browser.hostSession()?.refresh_token).toBe('current');
+  });
+
+  it('writes Secure cookies on https', async () => {
+    start('current');
+    const browser = new Browser();
+    browser.put(session('current', past(), {}), 'shared');
+    const response = await visit(browser);
+    expect(response.headers.getSetCookie().find((line) => line.startsWith(`${STORAGE_KEY}=base64-`))).toMatch(/; Secure/i);
   });
 
   it('a withdrawn account is signed out at both scopes', async () => {

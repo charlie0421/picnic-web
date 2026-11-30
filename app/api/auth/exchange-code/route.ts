@@ -26,7 +26,10 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
     }
 
     // 서버사이드 Supabase 클라이언트 생성
-    const sessionCookies = createSessionCookieStore(request.headers.get('cookie'), request.headers.get('host'), { hideSession: true });
+    const sessionCookies = createSessionCookieStore(request.headers.get('cookie'), request.headers.get('host'), {
+      hideSession: true,
+      secure: request.nextUrl.protocol === 'https:',
+    });
     const withCookies = (response: NextResponse) => {
       sessionCookies.applyTo(response, { path: '/', sameSite: 'lax' });
       return response;

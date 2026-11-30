@@ -45,6 +45,16 @@ describe('resolveSessionCookies', () => {
     for (const text of [header(a0, b0, b1, a1), header(b0, a0, a1, b1), header(a0, a1, b1, b0)]) expect(picked(text)).toBe('long-newer');
   });
 
+  it('finds the newest whole copy among seven duplicated chunks, wherever it stands', () => {
+    const oldPairs = cookiePairs(session('seven-old', now + 100, { padding: 15000 }));
+    const newPairs = cookiePairs(session('seven-new', now + 3000, { padding: 15000 }));
+    expect(newPairs.length).toBeGreaterThanOrEqual(7);
+    for (const order of [[newPairs, oldPairs], [oldPairs, newPairs]]) {
+      const values = resolve(header(...order.flat())).values;
+      expect(newPairs.every(([name, value]) => values.get(name) === value)).toBe(true);
+    }
+  });
+
   it.each([
     ['old long first', 7000, 4000, true], ['old long last', 7000, 4000, false],
     ['old short first', 4000, 7000, true], ['old short last', 4000, 7000, false],
@@ -114,6 +124,7 @@ describe('sharedCookieDomain', () => {
     ['www.picnic.fan', '.picnic.fan'], ['picnic.fan', '.picnic.fan'], ['WWW.Picnic.Fan:443', '.picnic.fan'], ['preview.picnic.fan', '.picnic.fan'],
     ['localhost:3000', null], ['127.0.0.1', null], ['picnic-web-git-x.vercel.app', null], ['picnic.fan.evil.example', null],
     ['evilpicnic.fan', null], ['', null], [null, null], [undefined, null],
+    ['evil.example/.picnic.fan', null], ['evil.example?.picnic.fan', null], ['a@www.picnic.fan', null], ['www.picnic.fan.', null],
   ])('%s → %s', (host, expected) => {
     expect(sharedCookieDomain(host)).toBe(expected);
   });
@@ -181,10 +192,41 @@ describe('createSessionCookieStore', () => {
     expect(store.cookies.getAll()).toEqual([{ name: `${STORAGE_KEY}.0`, value: 'a' }]);
   });
 
-  it('never touches the verifier when told to keep it', () => {
+  it('marks the cookies Secure on https, not on localhost', () => {
+    for (const [host, secure] of [['www.picnic.fan', true], ['localhost:3000', undefined]] as const) {
+      const store = createSessionCookieStore(header(longNewer), host, { secure: true });
+      store.cookies.setAll([{ name: `${STORAGE_KEY}.0`, value: 'changed', options }]);
+      const res = response();
+      store.applyTo(res);
+      for (const cookie of res.named.values()) expect((cookie as { secure?: boolean }).secure).toBe(secure);
+    }
+  });
+
+  it('in the background it renews a session but never only removes one', () => {
+    const removal = createSessionCookieStore(header(longNewer), 'www.picnic.fan', { background: true });
+    removal.cookies.setAll([0, 1].map((i) => ({ name: `${STORAGE_KEY}.${i}`, value: '', options })));
+    const nothing = response();
+    removal.applyTo(nothing);
+    expect(nothing.named.size).toBe(0);
+    expect(nothing.headers.getSetCookie()).toEqual([]);
+
+    const renewal = createSessionCookieStore(header(longNewer), 'www.picnic.fan', { background: true });
+    renewal.cookies.setAll([{ name: STORAGE_KEY, value: 'short', options }, ...[0, 1].map((i) => ({ name: `${STORAGE_KEY}.${i}`, value: '', options }))]);
+    const renewed = response();
+    renewal.applyTo(renewed);
+    expect(renewed.named.get(STORAGE_KEY)).toMatchObject({ value: 'short' });
+    expect(renewed.named.get(`${STORAGE_KEY}.1`)).toMatchObject({ value: '', maxAge: 0 });
+
+    removal.clearSession();
+    const cleared = response();
+    removal.applyTo(cleared);
+    expect(cleared.named.size).toBe(2);
+  });
+
+  it('never touches the verifier in the background', () => {
     const text = `${header(newer)}; ${VERIFIER_KEY}=${encoded('v')}`;
-    const keep = createSessionCookieStore(text, 'www.picnic.fan', { keepVerifier: true });
-    keep.cookies.setAll([{ name: VERIFIER_KEY, value: '', options }, { name: `${STORAGE_KEY}-flow-abcdefgh-code-verifier`, value: '', options }, { name: STORAGE_KEY, value: '', options }]);
+    const keep = createSessionCookieStore(text, 'www.picnic.fan', { background: true });
+    keep.cookies.setAll([{ name: VERIFIER_KEY, value: '', options }, { name: `${STORAGE_KEY}-flow-abcdefgh-code-verifier`, value: '', options }, { name: STORAGE_KEY, value: 'renewed', options }]);
     const res = response();
     keep.applyTo(res);
     expect([...res.named.keys()]).toEqual([STORAGE_KEY]);

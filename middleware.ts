@@ -74,8 +74,11 @@ export async function middleware(req: NextRequest) {
   }
 
   // 로그인 쿠키. 같은 이름의 사본이 두 벌 와도 하나를 고르고, 쓸 때는 호스트 전용으로 쓴다(lib/supabase/session-cookies.ts).
-  // 검증값은 지우지 않는다: 갱신에 실패한 세션을 지우면서 다른 탭에서 진행 중인 로그인까지 끊지 않는다.
-  const sessionCookies = createSessionCookieStore(req.headers.get('cookie'), req.headers.get('host'), { keepVerifier: true });
+  // 갱신에 실패해도 세션과 검증값을 지우지 않는다: 늦게 도착한 응답이 다른 탭의 로그인을 지우지 않게 한다.
+  const sessionCookies = createSessionCookieStore(req.headers.get('cookie'), req.headers.get('host'), {
+    background: true,
+    secure: req.nextUrl.protocol === 'https:',
+  });
   const forwardedHeaders = buildForwardedRequestHeaders(req);
   const forwardedCookie = sessionCookies.requestHeader();
   if (forwardedCookie !== null) forwardedHeaders.set('cookie', forwardedCookie);
@@ -119,12 +122,10 @@ export async function middleware(req: NextRequest) {
     }
   } catch (_) {}
 
-  // OAuth 콜백(/auth/callback, /auth/callback/<provider>)에서는 기존 세션을 건드리지 않는다.
-  // 이 요청에는 로그인을 마칠 PKCE 코드 검증값 쿠키가 실려 있다. 브라우저에 폐기된 세션 쿠키가 남아 있으면
-  // 아래 getClaims 의 갱신이 실패하고, auth-js 가 세션을 지우면서 검증값 쿠키까지 지운다. 그러면
-  // /api/auth/callback 의 코드 교환이 실패해 사용자는 쿠키를 직접 지우기 전까지 로그인할 수 없다.
-  // 콜백 페이지는 코드를 /api/auth/callback 으로 넘기기만 하고, 탈퇴 계정 차단은 그 라우트가 한다.
-  if (AUTH_CALLBACK_PATH.test(req.nextUrl.pathname)) {
+  // 로그인 코드를 들고 온 OAuth 콜백(/auth/callback, /auth/callback/<provider>)에서는 기존 세션을 건드리지 않는다.
+  // 콜백 페이지는 코드를 /api/auth/callback 으로 넘기기만 하고, 그 라우트가 새 세션을 쓰고 탈퇴 계정을 막는다.
+  // 여기서 갱신하면 곧 바뀔 세션의 결과가 새 로그인과 엇갈린다. 코드가 없는 콜백(취소 등)은 보통 요청으로 다룬다.
+  if (AUTH_CALLBACK_PATH.test(req.nextUrl.pathname) && req.nextUrl.searchParams.has('code')) {
     return res;
   }
 
@@ -145,25 +146,28 @@ export async function middleware(req: NextRequest) {
     const { data: claimsData } = await supabase.auth.getClaims();
     const userId = typeof claimsData?.claims?.sub === 'string' ? claimsData.claims.sub : null;
 
-    // 탈퇴(soft delete) 계정 방어계층 — 로그인 페이지가 아닌 경로에서만 차단 및 리다이렉트
+    // 탈퇴(soft delete) 계정 방어계층 — 세션을 끊고, 로그인 페이지가 아니면 로그인으로 보낸다
     if (userId) {
       const url = new URL(req.url);
       const pathname = url.pathname;
 
-      if (!isLoginPath(pathname)) {
-        try {
-          const { data: profile } = await supabase
-            .from('user_profiles')
-            .select('deleted_at')
-            .eq('id', userId)
-            .maybeSingle();
+      try {
+        const { data: profile } = await supabase
+          .from('user_profiles')
+          .select('deleted_at')
+          .eq('id', userId)
+          .maybeSingle();
 
-          if (profile?.deleted_at) {
-            // 세션 즉시 종료
-            try {
-              await supabase.auth.signOut();
-            } catch (_) {}
+        if (profile?.deleted_at) {
+          // 세션 즉시 종료
+          try {
+            await supabase.auth.signOut();
+          } catch (_) {}
+          sessionCookies.clearSession();
 
+          // 로그인 페이지에서는 세션만 끊고 보낸다(리다이렉트하면 돌고 돈다). 코드 교환에 실패했거나
+          // 공급자에서 취소하고 돌아온 탈퇴 계정이 여기로 온다.
+          if (!isLoginPath(pathname)) {
             const lang =
               decision.lang ||
               req.cookies.get('locale')?.value ||
@@ -176,13 +180,12 @@ export async function middleware(req: NextRequest) {
             redirectUrl.searchParams.set('error', 'withdrawn');
 
             const blockRes = NextResponse.redirect(redirectUrl);
-            // signOut 이 지운 쿠키를 이 응답에 싣는다
             sessionCookies.applyTo(blockRes);
             return blockRes;
           }
-        } catch (_) {
-          // 조회 실패 시 fail-open (기존 플로우 유지 — 콜백/프로필 API에서 2차 차단됨)
         }
+      } catch (_) {
+        // 조회 실패 시 fail-open (기존 플로우 유지 — 콜백/프로필 API에서 2차 차단됨)
       }
     }
   } catch (_) {

@@ -127,7 +127,9 @@ export class AuthServer {
       return json(this.issue('login'));
     }
     if (url.includes('/rest/v1/user_profiles')) {
-      return json(this.withdrawn ? { deleted_at: '2026-01-01T00:00:00Z' } : null);
+      const profile = this.withdrawn ? { deleted_at: '2026-01-01T00:00:00Z' } : null;
+      const single = new Headers(init?.headers).get('accept')?.includes('pgrst.object');
+      return json(single ? profile ?? {} : profile);
     }
     if (url.includes('/auth/v1/user')) return json(session('unused', nowSeconds() + 3600).user);
     if (url.includes('/auth/v1/logout')) return this.logoutStatus === 204 ? new Response(null, { status: 204 }) : json({ message: 'down' }, this.logoutStatus);

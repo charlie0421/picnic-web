@@ -4,13 +4,12 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import { AuthServer, Browser, encoded, nowSeconds, session, SUPABASE_URL, VERIFIER_KEY } from '../helpers/auth-session-fixture';
 
 let requestHeaders: Headers;
-const removed: string[] = [];
-const written: string[] = [];
+const written: { name: string; value: string }[] = [];
 vi.mock('next/headers', () => ({
   headers: async () => requestHeaders,
   cookies: async () => {
     const read = new RequestCookies(requestHeaders);
-    return { get: (name: string) => read.get(name), set: (name: string) => written.push(name), delete: (name: string) => removed.push(name) };
+    return { getAll: () => read.getAll(), set: (cookie: { name: string; value: string }) => written.push(cookie) };
   },
 }));
 vi.mock('react', async (original) => ({ ...(await original<typeof import('react')>()), cache: (fn: unknown) => fn }));
@@ -22,7 +21,6 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_URL', SUPABASE_URL);
   vi.stubEnv('SUPABASE_ANON_KEY', 'anon-key');
   vi.stubGlobal('window', undefined);
-  removed.length = 0;
   written.length = 0;
 });
 afterEach(() => {
@@ -43,16 +41,16 @@ describe('utils/supabase-server-client session cookies', () => {
     await (await open(browser)).auth.getSession();
     expect(server.refreshed).toEqual(['current']);
     expect(server.reused).toEqual([]);
-    expect(written.length).toBeGreaterThan(0);
+    expect(written.some((cookie) => cookie.value)).toBe(true);
   });
 
-  it('does not remove the verifier of a login in progress', async () => {
+  it('removes neither the session nor the verifier after a failed refresh', async () => {
     server = new AuthServer(null);
     const browser = new Browser();
     browser.put(session('revoked', nowSeconds() - 60), 'host');
     browser.putCookie(VERIFIER_KEY, encoded('v'), 'host');
     await (await open(browser)).auth.getSession();
-    expect(removed.length).toBeGreaterThan(0);
-    expect(removed.join()).not.toContain('verifier');
+    expect(server.refreshed).toEqual(['revoked']);
+    expect(written).toEqual([]);
   });
 });
