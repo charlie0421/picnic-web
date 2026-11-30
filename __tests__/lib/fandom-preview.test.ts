@@ -22,7 +22,9 @@ describe('fictional investor scenario', () => {
     });
     it('keeps selected market and the two scopes distinct', () => {
         const r = report('id=65&entity=group&country=ID&days=7&mode=member_rollup');
-        expect(r.series).toHaveLength(7);
+        // The public report has no history of the subject.
+        expect([r.series_basis, r.series]).toEqual(['published_window', []]);
+        expect(r.markets.length).toBeGreaterThan(0);
         expect(r.markets.map((m) => m.country)).toEqual(['ID']);
         expect(r.metrics.fans.status).toBe('unavailable');
         const c = report(

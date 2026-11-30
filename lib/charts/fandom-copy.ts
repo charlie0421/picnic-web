@@ -28,7 +28,6 @@ export const fandomCopyKeys = [
     'choose',
     'shared',
     'forbidden',
-    'publishedWindow',
     'completedWeek',
     'assignedWeek',
     'daily',

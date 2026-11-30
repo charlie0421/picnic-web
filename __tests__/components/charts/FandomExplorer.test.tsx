@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import FandomExplorer from '@/components/charts/FandomExplorer';
+import { sampleFandom } from '@/lib/charts/fandom-preview';
+import { fandomParams } from '@/lib/charts/fandom';
 import en from '@/public/locales/en.json';
 
 let search = new URLSearchParams();
@@ -39,7 +41,7 @@ it.each(cases)('names the combined country and shows votes only to a company ($l
         series: [{ date: '2026-11-24', voters: cell(120), votes: cell(34560) }],
         markets: [{ country: 'OTHER', voters: cell(50), buyers: cell(10), paid_units: cell(1), net_amounts: [] }],
         ad_markets: [{ country: 'OTHER', viewers: cell(80) }], repeat_intervals: [], net_amounts: [],
-        campaigns: [], series_basis: 'published_window', country_basis: 'profile_at_publication',
+        campaigns: [], series_basis: company ? 'completed_week' : 'published_window', country_basis: 'profile_at_publication',
     };
     search = new URLSearchParams(company
         ? { id: '11', entity: 'artist', country: 'ALL', days: '30', mode: 'direct', scope: 'campaign', campaign: campaignId }
@@ -76,5 +78,40 @@ it('hydrates without a mismatch when the browser names a country differently fro
     expect(mismatch).not.toHaveBeenCalled();
     await act(async () => client.unmount());
     root.remove();
+    search = new URLSearchParams();
+});
+
+const bases = Object.entries(locales).flatMap(([file, copy]) => {
+    const locale = file.replace(/^.*\/|\.json$/g, '');
+    return ['published_window', 'utc_daily', 'completed_week'].map((basis) => ({ locale, copy, basis }));
+});
+it.each(bases)('keeps the activity history out of the public report only ($locale, $basis)', async ({ locale, copy, basis }) => {
+    const company = basis === 'completed_week';
+    const cell = { status: 'available', value: 30 };
+    const report = {
+        status: 'ready', subject: { entity: 'artist', id: '11', name: { en: 'Report subject' }, group_name: null }, as_of: '2026-11-30T07:47:12Z',
+        metrics: { voters: cell }, metric_basis: {}, series: [], series_basis: basis,
+        markets: [{ country: 'KR', voters: cell, buyers: { status: 'unavailable', value: null }, paid_units: { status: 'unavailable', value: null } }],
+        ad_markets: [], repeat_intervals: [], net_amounts: [], campaigns: [], country_basis: 'profile_at_publication',
+    };
+    search = new URLSearchParams({ id: '11', entity: 'artist', country: 'ALL', days: '30', mode: 'direct', ...(company ? { scope: 'campaign', campaign: campaignId } : {}) });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(String(url).includes('campaigns=1') ? [{ id: campaignId, name: 'Campaign', shared: false }] : report)));
+    render(<FandomExplorer locale={locale} chart={copy.kpop_dashboard} copy={copy.kpop_fandom} preview={false} />);
+    await screen.findByRole('heading', { name: /Report subject/ });
+    expect(screen.queryAllByRole('heading', { name: copy.kpop_fandom.history })).toHaveLength(basis === 'published_window' ? 0 : 1);
+    expect(screen.getByRole('heading', { name: copy.kpop_fandom.marketValue })).toBeInTheDocument();
+    // The country option and the market row.
+    expect(screen.getAllByText(new Intl.DisplayNames([locale], { type: 'region' }).of('KR')!)).toHaveLength(2);
+    search = new URLSearchParams();
+});
+
+it('shows the investor preview without the activity history, like the public page', async () => {
+    search = new URLSearchParams({ id: '65', entity: 'group', country: 'ALL', days: '30', mode: 'member_rollup' });
+    const report = sampleFandom(fandomParams(search)!);
+    expect(report).toMatchObject({ status: 'ready' });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(report, { headers: { 'X-Picnic-Data': 'synthetic' } })));
+    render(<FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={true} />);
+    await screen.findByRole('heading', { name: en.kpop_fandom.marketValue });
+    expect(screen.queryByRole('heading', { name: en.kpop_fandom.history })).toBeNull();
     search = new URLSearchParams();
 });
