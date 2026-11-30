@@ -119,6 +119,15 @@ describe('lib/supabase/client', () => {
       expect(client).toBeDefined();
     });
 
+    it('stores the session through the host-only cookie adapter', () => {
+      createBrowserSupabaseClient();
+      const { cookies } = mockCreateBrowserClient.mock.calls[0][2];
+      cookies.setAll([{ name: 'sb-test-auth-token', value: 'v', options: { path: '/', domain: '.example.test' } }]);
+      expect(cookies.getAll()).toContainEqual({ name: 'sb-test-auth-token', value: 'v' });
+      cookies.setAll([{ name: 'sb-test-auth-token', value: '', options: { path: '/', maxAge: 0 } }]);
+      expect(document.cookie).not.toContain('sb-test-auth-token');
+    });
+
     it('should return existing client (singleton pattern)', () => {
       const client1 = createBrowserSupabaseClient();
       const client2 = createBrowserSupabaseClient();

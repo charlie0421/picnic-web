@@ -164,4 +164,23 @@ describe('GET /api/auth/callback — canonical redirect boundary', () => {
     expect(location.pathname).toBe('/ja/login');
     expect(location.searchParams.get('error')).toBe(errorParam);
   });
+
+  it('탈퇴 계정의 세션 폐기가 던져도 이 로그인의 세션 쿠키는 남지 않는다', async () => {
+    mocks.createServerClient.mockImplementation((_url: string, _key: string, options: { cookies: { setAll(list: unknown[]): void } }) => ({
+      auth: {
+        exchangeCodeForSession: async () => {
+          options.cookies.setAll([{ name: 'sb-picnic-project-auth-token', value: 'new-session', options: { path: '/' } }]);
+          return { data: { user: { id: 'user-1' } }, error: null };
+        },
+        signOut: async () => { throw new Error('down'); },
+      },
+      from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { deleted_at: '2026-01-01T00:00:00Z' }, error: null }) }) }) }),
+    }));
+
+    const response = await GET(callbackRequest('https://www.picnic.fan', { code: 'c', next: '/ja/vote' }));
+
+    expect(new URL(response.headers.get('location')!).pathname).toBe('/ja/login');
+    expect(response.headers.getSetCookie().join('\n')).not.toContain('new-session');
+    expect(response.headers.getSetCookie().every((line) => /^sb-picnic-project-auth-token=;.*Max-Age=0/i.test(line))).toBe(true);
+  });
 });

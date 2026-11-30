@@ -47,8 +47,9 @@ describe('POST /api/auth/exchange-code session cookie scope', () => {
     expect(browser.hostSession()?.refresh_token).toBe('login-1');
   });
 
-  it('a withdrawn account keeps no session', async () => {
+  it.each([204, 500])('a withdrawn account keeps no session (logout %s)', async (logoutStatus) => {
     server.withdrawn = true;
+    server.logoutStatus = logoutStatus;
     const browser = twoOldCopies();
     expect((await exchange(browser)).status).toBe(403);
     expect(browser.scopes(/auth-token(\.\d+)?$/)).toEqual([]);

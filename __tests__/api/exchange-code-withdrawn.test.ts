@@ -14,12 +14,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => undefined, set: () => {} }) }));
 vi.mock('@/lib/supabase/social/service', () => ({ getSocialAuthService: () => ({ handleCallback: async () => ({ success: true }) }) }));
 vi.mock('@supabase/ssr', () => ({
-  createServerClient: () => ({
+  createServerClient: (_url: string, _key: string, options: { cookies: { setAll(list: unknown[]): void } }) => ({
     auth: {
-      exchangeCodeForSession: async () => ({
-        data: { session: { access_token: 't' }, user: { id: 'user-1', email: 'a@b.c', app_metadata: { provider: 'google' } } },
-        error: null,
-      }),
+      exchangeCodeForSession: async () => {
+        options.cookies.setAll([{ name: 'sb-test-auth-token', value: 'new-session', options: { path: '/' } }]);
+        return {
+          data: { session: { access_token: 't' }, user: { id: 'user-1', email: 'a@b.c', app_metadata: { provider: 'google' } } },
+          error: null,
+        };
+      },
       signOut: mocks.signOut,
     },
     from: () => ({
@@ -67,5 +70,13 @@ describe('POST /api/auth/exchange-code — 탈퇴 계정', () => {
     const res = await POST(req());
     expect(res.status).toBe(503);
     expect(mocks.signOut).toHaveBeenCalled();
+  });
+
+  it('세션 폐기가 던져도 이 로그인의 세션 쿠키는 남지 않는다', async () => {
+    mocks.deletedAt = '2026-01-01T00:00:00Z';
+    mocks.signOut.mockRejectedValueOnce(new Error('down'));
+    const res = await POST(req());
+    expect(res.status).toBe(403);
+    expect(res.headers.getSetCookie()).toEqual([expect.stringMatching(/^sb-test-auth-token=;.*Max-Age=0/i)]);
   });
 });

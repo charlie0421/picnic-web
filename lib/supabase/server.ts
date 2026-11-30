@@ -24,7 +24,7 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient<Datab
   const session = resolveSessionCookies(parseCookiePairs((await headers()).get('cookie')));
   // 로그인 쿠키는 호스트 전용으로만 쓴다(session-cookies.ts). 여기서는 `.picnic.fan` 사본을 만료시킬 수 없다 —
   // cookies() 는 이름마다 하나만 쓴다. 남은 사본은 다음 페이지 요청과 브라우저가 정리하고, 그때까지 모두 새 사본을 고른다.
-  const write = (name: string, value: string, { domain: _domain, ...options }: CookieOptions) => {
+  const write = (name: string, value: string, options: CookieOptions) => {
     try {
       cookieStore.set({ name, value, ...options });
     } catch {

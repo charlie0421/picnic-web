@@ -102,6 +102,8 @@ export class AuthServer {
   exchanged = 0;
   padding = 0;
   withdrawn = false;
+  /** 500 이면 Supabase 로그아웃이 실패한다(auth-js 는 이때 세션을 지우지 않는다). */
+  logoutStatus = 204;
   private sequence = 0;
 
   constructor(current: string | null) {
@@ -128,7 +130,7 @@ export class AuthServer {
       return json(this.withdrawn ? { deleted_at: '2026-01-01T00:00:00Z' } : null);
     }
     if (url.includes('/auth/v1/user')) return json(session('unused', nowSeconds() + 3600).user);
-    if (url.includes('/auth/v1/logout')) return new Response(null, { status: 204 });
+    if (url.includes('/auth/v1/logout')) return this.logoutStatus === 204 ? new Response(null, { status: 204 }) : json({ message: 'down' }, this.logoutStatus);
     return json({}, 404);
   };
 

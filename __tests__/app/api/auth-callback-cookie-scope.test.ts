@@ -70,8 +70,9 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(response.headers.getSetCookie().join('\n')).not.toMatch(/domain=|secure/i);
   });
 
-  it('a withdrawn account keeps no session copy', async () => {
+  it.each([204, 500])('a withdrawn account keeps no session copy (logout %s)', async (logoutStatus) => {
     server.withdrawn = true;
+    server.logoutStatus = logoutStatus;
     const browser = new Browser();
     browser.put(session('old-shared', nowSeconds() - 900, { padding: 4000 }), 'shared');
     browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
@@ -110,7 +111,10 @@ describe('/api/auth/callback session cookie scope', () => {
     const browser = new Browser();
     browser.put(session('old-host', nowSeconds() + 3000, {}), 'host');
     const before = browser.header();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const response = await signIn(browser);
+    expect(JSON.stringify(warn.mock.calls)).toContain('auth.callback.exchange.failed');
+    warn.mockRestore();
     expect(response.headers.getSetCookie()).toEqual([]);
     expect(browser.header()).toBe(before);
   });

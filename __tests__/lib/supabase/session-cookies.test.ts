@@ -73,6 +73,20 @@ describe('resolveSessionCookies', () => {
     expect(picked(header(older, [STORAGE_KEY, 'base64-bm90IGpzb24']))).toBe('older');
   });
 
+  it('reads percent-encoded and quoted values', () => {
+    const plain = (value: FixtureSession) => encodeURIComponent(JSON.stringify(value));
+    expect(resolve(header([STORAGE_KEY, plain(newer)], [STORAGE_KEY, plain(older)])).values.get(STORAGE_KEY)).toBe(JSON.stringify(newer));
+    const quoted = resolve(header([STORAGE_KEY, `"${encoded(newer)}"`], [STORAGE_KEY, `"${encoded(older)}"`]));
+    expect(quoted.values.get(STORAGE_KEY)).toBe(encoded(newer));
+  });
+
+  it('resolves each project on its own', () => {
+    const text = header(older, newer) + `; sb-other-auth-token=${encoded(older)}`;
+    const result = resolve(text);
+    expect(result.values.get(STORAGE_KEY)).toBe(encoded(newer));
+    expect(result.values.get('sb-other-auth-token')).toBe(encoded(older));
+  });
+
   it('leaves an ordinary single copy and a damaged only copy alone', () => {
     expect(resolve(header(newer)).stale).toBe(false);
     expect(resolve(header(longNewer)).stale).toBe(false);
@@ -150,6 +164,15 @@ describe('createSessionCookieStore', () => {
     store.applyTo(res);
     expect(res.named.get(STORAGE_KEY)).toMatchObject({ value: '', maxAge: 0 });
     expect(res.headers.getSetCookie()).toHaveLength(1);
+  });
+
+  it('does not touch the session cookie of another project', () => {
+    const store = createSessionCookieStore(`${header(newer)}; sb-other-auth-token=${encoded(older)}`, 'www.picnic.fan');
+    store.cookies.setAll([{ name: STORAGE_KEY, value: 'changed', options }]);
+    const res = response();
+    store.applyTo(res);
+    expect([...res.named.keys()]).toEqual([STORAGE_KEY]);
+    expect(res.headers.getSetCookie().join()).not.toContain('sb-other');
   });
 
   it('shows the client its own writes', () => {
