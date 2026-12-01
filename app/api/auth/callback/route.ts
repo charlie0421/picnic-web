@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
 import { isClientAuthError } from '@/utils/log-severity';
 import { createServerClient } from '@supabase/ssr';
+import type { AuthError } from '@supabase/supabase-js';
 import { cookies, headers } from 'next/headers';
 import { createSessionCookieStore, sharedCookieDomain } from '@/lib/supabase/session-cookies';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE } from '@/config/settings';
@@ -98,7 +99,10 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
       { cookies: sessionCookies.cookies },
     );
 
-    const { data: exchangeData, error } = await supabase.auth.exchangeCodeForSession(code);
+    // auth-js 는 AuthError 만 돌려주고 나머지는 던진다(예: 읽을 수 없는 응답). 던진 것도 같은 실패로 다룬다.
+    const { data: exchangeData, error } = await supabase.auth
+      .exchangeCodeForSession(code)
+      .catch((thrown: AuthError) => ({ data: null, error: thrown }));
     sessionCookies.keepVerifiers();
     if (!error) {
       // 탈퇴(soft delete) 처리된 계정은 로그인 차단
@@ -114,9 +118,21 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
             .eq('id', userId)
             .maybeSingle();
 
-          if (profileError || profile?.deleted_at) {
-            if (profileError) logSafeError('auth.callback.withdrawal.failed', profileError);
+          const lang = loginLanguage(cookieStore, nextUrl.pathname);
 
+          if (profileError) {
+            logSafeError('auth.callback.withdrawal.failed', profileError);
+
+            // 확인하지 못한 이번 로그인만 버린다. 이 브라우저와 다른 기기에 있던 세션은 그대로 둔다(쿠키를 쓰지 않는다).
+            try {
+              await supabase.auth.signOut({ scope: 'local' });
+            } catch (signOutError) {
+              logSafeError('auth.callback.signout.failed', signOutError);
+            }
+            return NextResponse.redirect(new URL(loginErrorPath('check_failed', lang), canonicalOrigin));
+          }
+
+          if (profile?.deleted_at) {
             // 세션 즉시 종료 (쿠키 삭제까지 포함)
             try {
               await supabase.auth.signOut();
@@ -124,10 +140,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
               logSafeError('auth.callback.signout.failed', signOutError);
             }
 
-            const lang = loginLanguage(cookieStore, nextUrl.pathname);
-            const withdrawnResponse = NextResponse.redirect(
-              new URL(profileError ? loginErrorPath('check_failed', lang) : `/${lang}/login?error=withdrawn`, canonicalOrigin),
-            );
+            const withdrawnResponse = NextResponse.redirect(new URL(`/${lang}/login?error=withdrawn`, canonicalOrigin));
 
             // signOut 이 실패했어도 이 로그인의 세션 쿠키는 남기지 않는다
             sessionCookies.clearSession(process.env.NEXT_PUBLIC_SUPABASE_URL!);

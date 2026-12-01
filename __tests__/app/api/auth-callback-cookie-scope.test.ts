@@ -70,6 +70,40 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(response.headers.getSetCookie().join('\n')).not.toMatch(/domain=|secure/i);
   });
 
+  it.each([204, 500])('a login that could not be checked is dropped alone (logout %s)', async (logoutStatus) => {
+    server.profileFails = true;
+    server.logoutStatus = logoutStatus;
+    const browser = new Browser();
+    browser.put(session('before', nowSeconds() + 3000), 'host');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser, '/ja/vote');
+    expect(response.headers.get('location')).toBe(`${SITE}/ja/login/error?reason=check_failed`);
+    expect(server.exchanged).toBe(1);
+    expect(server.logoutScopes).toEqual(['local']); // 다른 기기의 세션은 끊지 않는다
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(browser.hostSession()?.refresh_token).toBe('before');
+  });
+
+  it('a withdrawn account is logged out everywhere', async () => {
+    server.withdrawn = true;
+    const browser = new Browser();
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    await signIn(browser, '/ja/vote');
+    expect(server.logoutScopes).toEqual(['global']);
+  });
+
+  it('an exchange that throws ends on the error screen and changes no session', async () => {
+    server.exchangeBroken = true;
+    const browser = new Browser();
+    browser.put(session('before', nowSeconds() + 3000), 'host');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser, '/ja/vote');
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(`${SITE}/ja/login/error?reason=exchange_failed`);
+    expect(server.exchanged).toBe(1);
+    expect(browser.hostSession()?.refresh_token).toBe('before');
+  });
+
   it.each([204, 500])('a withdrawn account keeps no session copy (logout %s)', async (logoutStatus) => {
     server.withdrawn = true;
     server.logoutStatus = logoutStatus;

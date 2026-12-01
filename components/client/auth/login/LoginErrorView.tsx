@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import LanguageSelector from '@/components/layouts/LanguageSelector';
@@ -9,6 +9,8 @@ import { useTranslationReady } from '@/hooks/useTranslationReady';
 import { useAuth } from '@/lib/supabase/auth-provider';
 import { clearBrowserAuthState } from '@/lib/supabase/storage-cleanup';
 import { useLanguageStore } from '@/stores/languageStore';
+import { extractUserFromJWT } from '@/utils/jwt-parser-core';
+import { getSupabaseTokenFromCookies } from '@/utils/jwt-parser-source';
 import { loginErrorReason } from '@/utils/login-error';
 
 const TEXT = {
@@ -36,23 +38,43 @@ async function resetLogin(): Promise<void> {
   clearBrowserAuthState();
 }
 
+/** 이 화면을 연 뒤에 (다른 탭에서) 끝난 로그인이 있는가. 열 때부터 있던 것은 지우려는 대상이다. */
+function loggedInSince(tokenAtOpen: string | null): boolean {
+  const token = getSupabaseTokenFromCookies();
+  return !!token && token !== tokenAtOpen && !!extractUserFromJWT(token);
+}
+
 export function LoginErrorView() {
   const { t, currentLanguage } = useLanguageStore();
   const translationReady = useTranslationReady();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isInitialized, isLoading } = useAuth();
   const reason = loginErrorReason(useSearchParams().get('reason'));
   const [resetting, setResetting] = useState(false);
+  const [tokenAtOpen] = useState(getSupabaseTokenFromCookies);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
 
   // 번역이 준비되기 전의 t() 는 빈 문자열이다
   if (!translationReady) return <LoadingIndicator message='login_loading_text' />;
 
   const home = `/${currentLanguage}`;
   const login = `/${currentLanguage}/login`;
+  // 로그인 여부를 알기 전에는 지우기를 보이지 않는다. 유효한 세션을 지우게 된다.
+  const canReset = isInitialized && !isLoading && !isAuthenticated;
   const onReset = async () => {
+    if (loggedInSince(tokenAtOpen)) {
+      window.location.reload();
+      return;
+    }
     setResetting(true);
     await resetLogin();
-    // 새 문서로 연다. 지운 로그인 상태를 기억하는 화면을 남기지 않는다.
-    window.location.assign(login);
+    // 새 문서로 연다. 지운 로그인 상태를 기억하는 화면을 남기지 않는다. 그사이 떠난 방문자는 옮기지 않는다.
+    if (here.current) window.location.assign(login);
   };
 
   return (
@@ -69,17 +91,19 @@ export function LoginErrorView() {
             <h1 className='text-xl font-semibold text-gray-900 mb-4'>{t(TEXT[reason].title)}</h1>
             <p className='text-gray-600 mb-6'>{t(isAuthenticated ? 'login_failed_signed_in' : TEXT[reason].body)}</p>
           </div>
-          <div className='space-y-3'>
-            {!isAuthenticated && (
-              <Link href={login} prefetch={false} className='block w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors'>
-                {t('login_failed_retry')}
+          {!resetting && (
+            <div className='space-y-3'>
+              {!isAuthenticated && (
+                <Link href={login} prefetch={false} className='block w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors'>
+                  {t('login_failed_retry')}
+                </Link>
+              )}
+              <Link href={home} prefetch={false} className='block w-full px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors'>
+                {t('login_home_button')}
               </Link>
-            )}
-            <Link href={home} prefetch={false} className='block w-full px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors'>
-              {t('login_home_button')}
-            </Link>
-          </div>
-          {!isAuthenticated && (
+            </div>
+          )}
+          {(resetting || canReset) && (
             <div className='mt-8'>
               <p className='text-gray-800 font-semibold'>{t('login_failed_reset_title')}</p>
               <p className='text-gray-600 text-sm mb-4'>{t('login_failed_reset_text')}</p>

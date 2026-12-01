@@ -50,7 +50,7 @@ function LoginContentInner() {
   
   useAuthRedirect(mounted, isAuthenticated, envCheckFailed);
   useAppleAuthHandler(mounted, setLoading, setError);
-  useOAuthError(mounted, setError);
+  useOAuthError(mounted);
   
   const providers: SocialLoginProvider[] = useMemo(() => {
     const base: SocialLoginProvider[] = ['google', 'apple'];

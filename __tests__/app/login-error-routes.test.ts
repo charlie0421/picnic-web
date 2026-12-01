@@ -1,9 +1,6 @@
 // @vitest-environment node
-import { createRequire } from 'module';
-import path from 'path';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SUPPORTED_LANGUAGES } from '@/config/settings';
 import { decideLocaleRoute } from '@/lib/i18n/locale-routing';
 
 class RedirectSignal extends Error {
@@ -15,8 +12,9 @@ vi.mock('@/components/client/auth/login/LoginErrorView', () => ({ LoginErrorView
 
 import CallbackPage from '@/app/(bare)/auth/callback/page';
 import ProviderCallbackPage from '@/app/(bare)/auth/callback/[provider]/page';
-import { GET as v1Callback } from '@/app/api/auth/v1/callback/route';
+import { GET as v1Callback, POST as v1Post } from '@/app/api/auth/v1/callback/route';
 import { metadata } from '@/app/[lang]/(auth)/login/error/page';
+import OldErrorPage from '@/app/[lang]/(auth)/auth/auth-code-error/page';
 
 const target = async (run: () => unknown) => {
   try { await run(); } catch (error) { if (error instanceof RedirectSignal) return error.url; throw error; }
@@ -51,13 +49,28 @@ describe('every failed login ends on the login error screen', () => {
     expect(decideLocaleRoute('/ja/login/error', { referer: null, host: 'www.picnic.fan', cookieLocale: 'ko', acceptLanguage: null }).type).not.toBe('redirect');
   });
 
-  it('the address of the old 404 leads to the screen, in every language', async () => {
-    const config = createRequire(import.meta.url)(path.join(process.cwd(), 'next.config.js')) as { redirects: () => Promise<{ source: string; destination: string; permanent: boolean }[]> };
-    const old = (await config.redirects()).filter(({ source }) => source.includes('auth-code-error'));
-    expect(old).toEqual([
-      { source: '/auth/auth-code-error', destination: '/login/error', permanent: false },
-      { source: `/:lang(${SUPPORTED_LANGUAGES.join('|')})/auth/auth-code-error`, destination: '/:lang/login/error', permanent: false },
-    ]);
+  it('the address of the old 404 leads to the screen without its query', async () => {
+    expect(await target(() => OldErrorPage({ params: Promise.resolve({ lang: 'ja' }) }))).toBe('/ja/login/error?reason=exchange_failed');
+    expect(decideLocaleRoute('/auth/auth-code-error', { referer: null, host: 'www.picnic.fan', cookieLocale: 'ja', acceptLanguage: null })).toMatchObject({ type: 'redirect', pathname: '/ja/auth/auth-code-error' });
+  });
+
+  it.each(['../../api/auth/v1/callback', '..', 'a/b', 'a?x=1', '%2e%2e', ''])('the v1 proxy does not build a path from the provider %j', async (provider) => {
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://www.picnic.fan');
+    const query = new URLSearchParams({ code: 'c', provider });
+    const response = await v1Callback(new NextRequest(`https://www.picnic.fan/api/auth/v1/callback?${query}`));
+    expect(response.status).toBe(307);
+    expect(new URL(response.headers.get('location')!).pathname).toBe('/auth/callback/google');
+    vi.unstubAllEnvs();
+  });
+
+  it('the v1 proxy turns a POST into a page visit, also when it fails', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://www.picnic.fan');
+    const ok = await v1Post(new NextRequest('https://www.picnic.fan/api/auth/v1/callback?code=c&provider=apple', { method: 'POST' }));
+    expect([ok.status, ok.headers.get('location')]).toEqual([303, 'https://www.picnic.fan/auth/callback/apple?code=c&provider=apple']);
+    const broken = { get url(): string { throw new Error('broken'); } } as unknown as NextRequest;
+    const failed = await v1Post(broken);
+    expect([failed.status, failed.headers.get('location')]).toEqual([303, 'https://www.picnic.fan/login/error?reason=exchange_failed']);
+    vi.unstubAllEnvs();
   });
 
   it('search engines do not list the screen', () => {

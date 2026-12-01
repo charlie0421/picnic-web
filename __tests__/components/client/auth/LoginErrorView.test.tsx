@@ -2,14 +2,16 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ params: new URLSearchParams(), ready: true, authenticated: false, clear: vi.fn(), assign: vi.fn(), order: [] as string[] }));
+const mocks = vi.hoisted(() => ({ params: new URLSearchParams(), ready: true, authenticated: false, initialized: true, loading: false, token: null as string | null, clear: vi.fn(), assign: vi.fn(), reload: vi.fn(), order: [] as string[] }));
 
 vi.mock('next/navigation', () => ({ useSearchParams: () => mocks.params }));
 vi.mock('next/link', () => ({ default: ({ href, children, prefetch: _prefetch, ...props }: { href: string; children: React.ReactNode; prefetch?: boolean }) => <a href={href} {...props}>{children}</a> }));
 vi.mock('@/components/layouts/LanguageSelector', () => ({ default: () => <div data-testid='languages' /> }));
 vi.mock('@/hooks/useTranslationReady', () => ({ useTranslationReady: () => mocks.ready }));
 vi.mock('@/stores/languageStore', () => ({ useLanguageStore: () => ({ t: (key: string) => `[${key}]`, currentLanguage: 'ja' }) }));
-vi.mock('@/lib/supabase/auth-provider', () => ({ useAuth: () => ({ isAuthenticated: mocks.authenticated }) }));
+vi.mock('@/lib/supabase/auth-provider', () => ({ useAuth: () => ({ isAuthenticated: mocks.authenticated, isInitialized: mocks.initialized, isLoading: mocks.loading }) }));
+vi.mock('@/utils/jwt-parser-source', () => ({ getSupabaseTokenFromCookies: () => mocks.token }));
+vi.mock('@/utils/jwt-parser-core', () => ({ extractUserFromJWT: (token: string) => (token === 'expired' ? null : { id: 'user' }) }));
 vi.mock('@/lib/supabase/storage-cleanup', () => ({ clearBrowserAuthState: mocks.clear }));
 
 import { LoginErrorView } from '@/components/client/auth/login/LoginErrorView';
@@ -22,10 +24,14 @@ const open = (query = '') => {
 beforeEach(() => {
   mocks.ready = true;
   mocks.authenticated = false;
+  mocks.initialized = true;
+  mocks.loading = false;
+  mocks.token = null;
   mocks.order.length = 0;
+  mocks.reload.mockReset();
   mocks.clear.mockReset().mockImplementation(() => { mocks.order.push('cleared'); });
   mocks.assign.mockReset().mockImplementation((url: string) => { mocks.order.push(`open ${url}`); });
-  vi.stubGlobal('location', { assign: mocks.assign });
+  vi.stubGlobal('location', { assign: mocks.assign, reload: mocks.reload });
 });
 afterEach(() => {
   cleanup();
@@ -69,6 +75,55 @@ describe('login error screen', () => {
     expect(screen.queryByText('[login_failed_retry]')).toBeNull();
     expect(screen.queryByText('[login_failed_reset_button]')).toBeNull();
     expect(screen.getByText('[login_home_button]')).toBeTruthy();
+  });
+
+  it.each([['not initialized', { initialized: false }], ['loading', { loading: true }]])('offers no reset while the login state is %s', (_label, state) => {
+    Object.assign(mocks, state);
+    open('reason=exchange_failed');
+    expect(screen.queryByText('[login_failed_reset_button]')).toBeNull();
+    expect(screen.getByText('[login_home_button]')).toBeTruthy();
+  });
+
+  it('keeps a login that another tab completed after this screen was opened', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    open('reason=exchange_failed');
+    mocks.token = 'new-login';
+    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.order).toEqual([]);
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['expired before', null, 'expired'], ['was there when the screen was opened', 'broken', 'broken']])('clears a login that %s', async (_label, before, now) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    mocks.token = before;
+    open('reason=exchange_failed');
+    mocks.token = now;
+    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
+    expect(mocks.reload).not.toHaveBeenCalled();
+    expect(mocks.order).toEqual(['cleared', 'open /ja/login']);
+  });
+
+  it('offers nothing else while the login is being cleared', async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    open();
+    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
+    expect(screen.queryByText('[login_failed_retry]')).toBeNull();
+    expect(screen.queryByText('[login_home_button]')).toBeNull();
+    await act(async () => { answer(new Response('{}', { status: 200 })); });
+    expect(mocks.order).toEqual(['cleared', 'open /ja/login']);
+  });
+
+  it('does not move a visitor who has left the screen', async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    const { unmount } = open();
+    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
+    unmount();
+    await act(async () => { answer(new Response('{}', { status: 200 })); });
+    expect(mocks.order).toEqual(['cleared']);
   });
 
   it('clears the login on the server, then in the browser, then opens the login page', async () => {

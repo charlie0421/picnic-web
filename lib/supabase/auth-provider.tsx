@@ -112,7 +112,8 @@ const AuthProviderComponent = memo(function AuthProviderInternal({ children }: A
     try {
       const path = window.location.pathname || '/';
       const isLocaleRoot = /^\/[a-z]{2}$/.test(path);
-      const isLoadingOrLogin = path.startsWith('/auth/loading') || path.includes('/login');
+      // 로그인 실패 화면(/login/error)은 로그인된 방문자에게도 보여 준다
+      const isLoadingOrLogin = path.startsWith('/auth/loading') || (path.includes('/login') && !/\/login\/error\/?$/.test(path));
       if (!isLocaleRoot && !isLoadingOrLogin) return;
 
       const params = new URLSearchParams(window.location.search);
