@@ -434,94 +434,44 @@ describe('NotificationInboxService', () => {
   });
 
   describe('getUnreadCount', () => {
-    it('returns 0 when user is not logged in', async () => {
-      mockGetUser.mockResolvedValue({ data: { user: null } });
+    const answer = (result: { count: number | null; error: unknown }) => {
+      const abortSignal = vi.fn(async (_signal: AbortSignal) => result);
+      const second = vi.fn(() => ({ abortSignal, then: (done: (value: typeof result) => unknown) => Promise.resolve(result).then(done) }));
+      const first = vi.fn(() => ({ eq: second }));
+      const select = vi.fn(() => ({ eq: first }));
+      mockFrom.mockReturnValue({ select });
+      return { select, first, second, abortSignal };
+    };
 
-      const result = await NotificationInboxService.getUnreadCount();
-      expect(result).toBe(0);
+    it('counts the unread rows of the given user, and asks the auth server nothing', async () => {
+      const { select, first, second } = answer({ count: 5, error: null });
+      expect(await NotificationInboxService.getUnreadCount('user-1')).toBe(5);
+      expect(mockFrom).toHaveBeenCalledWith('user_notifications');
+      expect(select).toHaveBeenCalledWith('*', { count: 'exact', head: true });
+      expect(first).toHaveBeenCalledWith('user_id', 'user-1');
+      expect(second).toHaveBeenCalledWith('is_read', false);
+      expect(mockGetUser).not.toHaveBeenCalled();
     });
 
-    it('returns count of unread notifications', async () => {
-      mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
-
-      const chain = {
-        select: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockReturnValue({
-          count: 5,
-          error: null,
-        }),
-      };
-
-      // Need to handle chained eq calls
-      let eqCallCount = 0;
-      chain.eq = vi.fn().mockImplementation(() => {
-        eqCallCount++;
-        if (eqCallCount >= 2) {
-          return { count: 5, error: null };
-        }
-        return chain;
-      });
-
-      mockFrom.mockReturnValue(chain);
-
-      const result = await NotificationInboxService.getUnreadCount();
-      expect(result).toBe(5);
+    it('can be cancelled, and a cancelled count is not a warning', async () => {
+      const { abortSignal } = answer({ count: null, error: { message: 'AbortError: The user aborted a request.' } });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cancel = new AbortController();
+      cancel.abort();
+      expect(await NotificationInboxService.getUnreadCount('user-1', cancel.signal)).toBe(0);
+      expect(abortSignal).toHaveBeenCalledWith(cancel.signal);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
     });
 
-    it('returns 0 when count query fails', async () => {
-      mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
-
-      const chain = {
-        select: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockReturnValue({
-          count: null,
-          error: { message: 'Count error' },
-        }),
-      };
-
-      let eqCallCount = 0;
-      chain.eq = vi.fn().mockImplementation(() => {
-        eqCallCount++;
-        if (eqCallCount >= 2) {
-          return { count: null, error: { message: 'Count error' } };
-        }
-        return chain;
-      });
-
-      mockFrom.mockReturnValue(chain);
-
-      const result = await NotificationInboxService.getUnreadCount();
-      expect(result).toBe(0);
+    it.each([['an error', { count: null, error: { message: 'Count error' } }], ['no rows', { count: null, error: null }]])('returns 0 on %s', async (_label, result) => {
+      answer(result);
+      expect(await NotificationInboxService.getUnreadCount('user-1')).toBe(0);
     });
 
-    it('returns 0 on exception', async () => {
-      mockGetUser.mockRejectedValue(new Error('Auth error'));
-
-      const result = await NotificationInboxService.getUnreadCount();
-      expect(result).toBe(0);
-    });
-
-    it('returns 0 when count is null (no unread)', async () => {
-      mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
-
-      const chain = {
-        select: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockReturnValue({ count: null, error: null }),
-      };
-
-      let eqCallCount = 0;
-      chain.eq = vi.fn().mockImplementation(() => {
-        eqCallCount++;
-        if (eqCallCount >= 2) {
-          return { count: null, error: null };
-        }
-        return chain;
-      });
-
-      mockFrom.mockReturnValue(chain);
-
-      const result = await NotificationInboxService.getUnreadCount();
-      expect(result).toBe(0);
+    it('returns 0 on an exception', async () => {
+      mockFrom.mockImplementation(() => { throw new Error('offline'); });
+      expect(await NotificationInboxService.getUnreadCount('user-1')).toBe(0);
     });
   });
 });
