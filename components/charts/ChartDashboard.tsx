@@ -1,11 +1,14 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import Image from 'next/image';
 import { Activity, BarChart3, Building2, Globe2, Info, LockKeyhole, RefreshCw, Sparkles, Users } from 'lucide-react';
-import { chartFreshness, DEFAULT_CHART_FILTERS, parseChartSnapshot, PUBLIC_CHART_METRICS, type ChartCell, type ChartFilters, type ChartMetric, type ChartSnapshot } from '@/lib/charts/contract';
+import { chartFreshness, DEFAULT_CHART_FILTERS, PUBLIC_CHART_METRICS, type ChartCell, type ChartFilters, type ChartMetric, type ChartSnapshot } from '@/lib/charts/contract';
 import { fandomDetailHref } from '@/lib/charts/fandom';
+import { loadChart } from '@/lib/charts/load';
+import { hasChartNumbers, publicationTime } from '@/lib/charts/nearby';
 import type { ChartCopy } from '@/lib/charts/copy';
+import { useNearbyCharts } from '@/hooks/charts/useNearbyCharts';
 import styles from './charts.module.css';
 
 type Result = { key: string; state: 'loading' | 'error' | 'loaded'; snapshot?: ChartSnapshot };
@@ -24,6 +27,9 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
   const state = expired ? 'error' : result.key === key ? result.state : 'loading';
   const snapshot = expired ? undefined : candidate;
   const titleId = useId();
+  const results = useRef<HTMLElement>(null);
+  const noNumbers = !!snapshot && !hasChartNumbers(snapshot);
+  const nearby = useNearbyCharts(noNumbers ? filters : null, syntheticPreview);
   const number = new Intl.NumberFormat(locale);
   const signed = new Intl.NumberFormat(locale, { maximumFractionDigits: 1, signDisplay: 'exceptZero' });
 
@@ -32,12 +38,7 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
     const timeout = setTimeout(() => controller.abort(), 15000);
     let active = true;
     setResult({ key, state: 'loading' });
-    const params = new URLSearchParams(Object.entries(filters).map(([name, value]) => [name, String(value)]));
-    fetch(`/api/kpop-chart?${params}`, { signal: controller.signal, credentials: 'omit', cache: 'no-store' })
-      .then(async response => {
-        if (!response.ok || syntheticPreview !== (response.headers.get('X-Picnic-Data') === 'synthetic')) throw new Error('Snapshot unavailable');
-        return parseChartSnapshot(await response.json(), filters);
-      })
+    loadChart(filters, syntheticPreview, controller.signal)
       .then(data => {
         if (!active) return;
         setCountries(Array.from(new Set(['ALL', ...data.available_countries, filters.country])));
@@ -72,16 +73,24 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
   const max = Math.max(1, ...(snapshot?.rankings ?? []).map(row => row.value.status === 'available' ? row.value.value ?? 0 : 0));
   const selectedLabel = c[filters.metric];
   const rows = snapshot?.rankings ?? [];
-  const displayedRows = rankingOrder === 'metric' ? rows : [...rows].sort((a, b) => {
+  // Growth can be hidden for every row. The list then keeps the order of the metric, and says so.
+  const growthPublic = rows.some(row => row.growth_pct.value !== null);
+  const order = growthPublic ? rankingOrder : 'metric';
+  const displayedRows = order === 'metric' ? rows : [...rows].sort((a, b) => {
     const left = a.growth_pct.value, right = b.growth_pct.value;
     if (left === null) return right === null ? 0 : 1;
     return right === null ? -1 : right - left;
   });
   const openIndonesiaMarket = () => {
     setCountries(previous => previous.includes('ID') ? previous : [...previous, 'ID']);
-    setFilters({ country: 'ID', days: 30, entity: 'group', group_mode: 'member_rollup', group_gender: 'female', metric: 'voters' });
+    setFilters({ country: 'ID', days: 30, entity: 'artist', group_mode: 'direct', group_gender: 'all', metric: 'voters' });
     setRankingOrder('growth');
   };
+  const openNearby = (view: ChartFilters) => {
+    results.current?.focus({ preventScroll: true });
+    setFilters(view);
+  };
+  const nearbyLabel = (view: ChartFilters) => [countryName(view.country), c.days.replace('{days}', String(view.days)), c[view.entity], ...(view.entity === 'group' ? [c[view.group_mode === 'direct' ? 'direct' : 'memberRollup']] : []), ...(view.group_gender === 'all' ? [] : [c[view.group_gender]]), ...(view.metric === filters.metric ? [] : [c[view.metric]])].join(' · ');
 
   return (
     <section className={styles.dashboard} aria-labelledby={titleId}>
@@ -116,11 +125,18 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
         <div aria-live="polite" aria-atomic="true" className={styles.status}>
           {state === 'loading' && <span className={styles.loading}><RefreshCw size={16} aria-hidden="true" />{c.loading}</span>}
           {state === 'error' && <div className={styles.warning}><Info size={18} aria-hidden="true" /><span>{c.error}</span><button type="button" onClick={() => setRetry(v => v + 1)}>{c.retry}</button></div>}
-          {snapshot?.status === 'empty' && <div className={styles.notice}>{c.empty}</div>}
-          {snapshot?.status === 'suppressed' && <div className={styles.notice}><LockKeyhole size={17} aria-hidden="true" />{c.suppressed} · {c.privacyNote}</div>}
+          {noNumbers && <div className={styles.notice}><LockKeyhole size={17} aria-hidden="true" /><strong>{c.noDataTitle}</strong><span>{snapshot?.status === 'empty' ? c.noDataPending.replace('{time}', publicationTime(locale, clock ?? Date.now())) : c.noDataReason}</span></div>}
+          {noNumbers && nearby.searching && <span className={styles.loading}><RefreshCw size={16} aria-hidden="true" />{c.nearbyLoading}</span>}
+          {noNumbers && !nearby.searching && !nearby.found.length && <span className={styles.nearbyNone}>{c.nearbyNone}</span>}
+          {nearby.found.length > 0 && <span className={styles.srOnly}>{`${c.nearby}: ${nearby.found.map(nearbyLabel).join(', ')}`}</span>}
           {stale && <div className={styles.warning}><Info size={17} aria-hidden="true" />{c.stale}<button type="button" onClick={() => setRetry(v => v + 1)}>{c.retry}</button></div>}
         </div>
 
+        <section ref={results} tabIndex={-1} aria-label={c.results}>
+        {noNumbers && nearby.found.length > 0 && <section className={styles.nearby} aria-label={c.nearby}><h2>{c.nearby}</h2>
+          <div>{nearby.found.map(view => <button key={JSON.stringify(view)} type="button" className={styles.marketPreset} onClick={() => openNearby(view)}>{nearbyLabel(view)}</button>)}</div>
+        </section>}
+        {!noNumbers && <>
         <p className={styles.dailyNote}>{c.precision}</p>
         <section className={styles.stats} aria-label={c.metric} aria-busy={state === 'loading'}>
           {[...PUBLIC_CHART_METRICS, 'growth_pct' as const].map((metric, index) => <article key={metric} className={index === 0 ? styles.statPrimary : styles.stat}>
@@ -132,13 +148,13 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
 
         <div className={styles.chartsGrid}>
           <section className={styles.panel} aria-busy={state === 'loading'}>
-            <div className={styles.panelHeader}><div><span className={styles.sectionKicker}>PICNIC CHART</span><h2>{c.ranking}</h2></div><label className={styles.rankingOrder}><span className={styles.srOnly}>{c.orderBy}</span><select value={rankingOrder} onChange={e => setRankingOrder(e.target.value === 'growth' ? 'growth' : 'metric')}><option value="metric">{c.rankOrder}</option><option value="growth">{c.growthOrder}</option></select></label></div>
+            <div className={styles.panelHeader}><div><span className={styles.sectionKicker}>PICNIC CHART</span><h2>{c.ranking}</h2></div><label className={styles.rankingOrder}><span className={styles.srOnly}>{c.orderBy}</span><select value={order} onChange={e => setRankingOrder(e.target.value === 'growth' ? 'growth' : 'metric')}><option value="metric">{c.rankOrder}</option><option value="growth" disabled={!growthPublic}>{c.growthOrder}</option></select></label></div>
             <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={c.ranking}><table className={styles.ranking}><caption className={styles.srOnly}>{c.ranking} · {selectedLabel}</caption><thead><tr><th scope="col">#</th><th scope="col">{c.name}</th><th scope="col">{c.value}</th><th scope="col">{c.growth}</th></tr></thead><tbody>
               {displayedRows.map((row) => {
                 const name = row.name[locale] || row.name.en || row.name.ko || Object.values(row.name)[0] || '—';
                 return <tr key={row.id}><td><span className={row.rank !== null && row.rank <= 3 ? styles.topRank : styles.rank}>{row.rank ?? '—'}</span></td><th scope="row"><div className={styles.artistCell}><ArtistAvatar key={row.image_url ?? ''} name={name} image={row.image_url} /><div><strong><a href={fandomDetailHref(locale,row,filters.days,filters.country,filters.group_mode)}>{name}</a></strong><span>{row.entity === 'group' ? row.gender ? c[row.gender] : c.unknownGender : c.artist}</span><div className={styles.track} aria-hidden="true">{row.value.status === 'available' && <div style={{ width: `${((row.value.value ?? 0) / max) * 100}%` }} />}</div></div></div></th><td className={styles.numeric}>{textCell(row.value)}</td><td className={styles.growth}>{textCell(row.growth_pct, true)}</td></tr>;
               })}
-              {!snapshot?.rankings.length && <tr><td colSpan={4} className={styles.emptyCell}><BarChart3 size={32} aria-hidden="true" /><p>{state === 'loading' ? c.loading : state === 'error' ? c.error : snapshot?.status === 'suppressed' ? c.suppressed : c.empty}</p></td></tr>}
+              {!snapshot?.rankings.length && <tr><td colSpan={4} className={styles.emptyCell}><BarChart3 size={32} aria-hidden="true" /><p>{state === 'loading' ? c.loading : state === 'error' ? c.error : c.empty}</p></td></tr>}
             </tbody></table></div>
           </section>
 
@@ -150,6 +166,9 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
             {!!snapshot?.series.length && <details className={styles.trendDetails}><summary>{c.trendTable}</summary><div className={styles.tableScroll} tabIndex={0} role="region" aria-label={c.trendTable}><table><thead><tr><th scope="col">{c.date} UTC</th><th scope="col">{selectedLabel}</th></tr></thead><tbody>{snapshot.series.map(point => <tr key={point.date}><th scope="row">{pointDate(point)}</th><td>{textCell(point.value)}</td></tr>)}</tbody></table></div></details>}
           </section>
         </div>
+
+        </>}
+        </section>
 
         <section className={styles.methodology} aria-labelledby="chart-methodology"><div><Info size={18} aria-hidden="true" /><h2 id="chart-methodology">{c.methodology}</h2></div><p>{c.coverage}</p><div className={styles.methodGrid}><p>{c.periodNote}</p><p>{c.votersNote} {c.growthNote}</p><p>{c.purchaserNote}</p><p>{c.groupNote}</p><p>{c.privacyNote}</p></div></section>
 
@@ -169,7 +188,8 @@ function SampleDistribution({ title, locale, rows }: {
   locale: string;
   rows: [string, number][];
 }) {
-  const format = new Intl.NumberFormat(locale, { style: 'percent' });
+  // The server writes these numbers too. Browsers do not know the local digits of every language.
+  const format = new Intl.NumberFormat(locale, { style: 'percent', numberingSystem: 'latn' });
   return (
     <figure className={styles.sampleFigure}>
       <figcaption>{title}</figcaption>

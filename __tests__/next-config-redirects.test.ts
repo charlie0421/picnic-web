@@ -17,6 +17,45 @@ type NextConfig = {
   experimental?: { staticGenerationRetryCount?: number };
 };
 
+const require = createRequire(import.meta.url);
+const { pathToRegexp, compile } = require('next/dist/compiled/path-to-regexp') as {
+  pathToRegexp: (source: string, keys: Array<{ name: string | number }>, options: object) => RegExp;
+  compile: (destination: string, options: object) => (params: Record<string, string>) => string;
+};
+const loadRedirects = () => (require(path.join(process.cwd(), 'next.config.js')) as NextConfig).redirects();
+
+// Next 가 설정 리다이렉트를 맞추는 방식 그대로다(next/dist/lib/build-custom-route.js): 위에서부터 처음 맞는 규칙을 쓴다.
+// next start 는 대소문자를 가리지 않고, Vercel 은 가린다(Production 의 /DOWNLOAD.HTML 은 /download 로 가지 않는다).
+const resolveConfigRedirect = async (pathname: string, sensitive = false): Promise<string | null> => {
+  for (const { source, destination } of await loadRedirects()) {
+    const keys: Array<{ name: string | number }> = [];
+    const match = pathToRegexp(source, keys, { strict: true, sensitive, delimiter: '/' }).exec(pathname);
+    if (!match) continue;
+    const params = Object.fromEntries(keys.map((key, index) => [String(key.name), match[index + 1]]));
+    return compile(destination, { validate: false })(params);
+  }
+  return null;
+};
+
+// 설정 리다이렉트가 middleware 보다 먼저다. 신호(쿠키·Accept-Language·Referer)가 없으면 선호 언어는 en 이다.
+const follow = async (start: string, sensitive = false): Promise<string[]> => {
+  const seen = [start];
+  let current = start;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const fromConfig = await resolveConfigRedirect(current, sensitive);
+    const decision =
+      fromConfig === null
+        ? decideLocaleRoute(current, { referer: null, host: 'www.picnic.fan', cookieLocale: null, acceptLanguage: null })
+        : null;
+    const next = fromConfig ?? (decision?.type === 'redirect' ? decision.pathname : null);
+    if (next === null) return seen;
+    if (seen.includes(next)) throw new Error(`loop: ${[...seen, next].join(' → ')}`);
+    seen.push(next);
+    current = next;
+  }
+  throw new Error(`too long: ${seen.join(' → ')}`);
+};
+
 describe('next.config.js 진입 리다이렉트 계약', () => {
   it('언어 루트 정규식이 SUPPORTED_LANGUAGES 전체와 정확히 일치한다', async () => {
     const require = createRequire(import.meta.url);
@@ -83,45 +122,6 @@ describe('next.config.js 진입 리다이렉트 계약', () => {
  * PR #107 뒤로는 /{언어}/download/vote 404 에 도착한다. 원래 페이지로 되돌린다.
  */
 describe('next.config.js 과거 버그 주소 복구 (/<경로>/vote)', () => {
-  const require = createRequire(import.meta.url);
-  const { pathToRegexp, compile } = require('next/dist/compiled/path-to-regexp') as {
-    pathToRegexp: (source: string, keys: Array<{ name: string | number }>, options: object) => RegExp;
-    compile: (destination: string, options: object) => (params: Record<string, string>) => string;
-  };
-  const loadRedirects = () => (require(path.join(process.cwd(), 'next.config.js')) as NextConfig).redirects();
-
-  // Next 가 설정 리다이렉트를 맞추는 방식 그대로다(next/dist/lib/build-custom-route.js): 위에서부터 처음 맞는 규칙을 쓴다.
-  // next start 는 대소문자를 가리지 않고, Vercel 은 가린다(Production 의 /DOWNLOAD.HTML 은 /download 로 가지 않는다).
-  const resolveConfigRedirect = async (pathname: string, sensitive = false): Promise<string | null> => {
-    for (const { source, destination } of await loadRedirects()) {
-      const keys: Array<{ name: string | number }> = [];
-      const match = pathToRegexp(source, keys, { strict: true, sensitive, delimiter: '/' }).exec(pathname);
-      if (!match) continue;
-      const params = Object.fromEntries(keys.map((key, index) => [String(key.name), match[index + 1]]));
-      return compile(destination, { validate: false })(params);
-    }
-    return null;
-  };
-
-  // 설정 리다이렉트가 middleware 보다 먼저다. 신호(쿠키·Accept-Language·Referer)가 없으면 선호 언어는 en 이다.
-  const follow = async (start: string, sensitive = false): Promise<string[]> => {
-    const seen = [start];
-    let current = start;
-    for (let hop = 0; hop < 4; hop += 1) {
-      const fromConfig = await resolveConfigRedirect(current, sensitive);
-      const decision =
-        fromConfig === null
-          ? decideLocaleRoute(current, { referer: null, host: 'www.picnic.fan', cookieLocale: null, acceptLanguage: null })
-          : null;
-      const next = fromConfig ?? (decision?.type === 'redirect' ? decision.pathname : null);
-      if (next === null) return seen;
-      if (seen.includes(next)) throw new Error(`loop: ${[...seen, next].join(' → ')}`);
-      seen.push(next);
-      current = next;
-    }
-    throw new Error(`too long: ${seen.join(' → ')}`);
-  };
-
   it.each([
     ['/download/vote', '/download'],
     ['/login/vote', '/login'],
@@ -182,6 +182,56 @@ describe('next.config.js 과거 버그 주소 복구 (/<경로>/vote)', () => {
     for (const { source } of localized) {
       expect(source.match(/^\/:lang\(([^)]+)\)/)?.[1].split('|')).toEqual([...SUPPORTED_LANGUAGES]);
     }
+  });
+});
+
+/**
+ * 앱은 Branch 링크의 $desktop_url 에서 /vote/detail/{id} 경로를 읽어 투표 상세를 연다
+ * (picnic-app branch_link_service.dart, deep_link_handler.dart). 그래서 전광판 QR 의 $desktop_url 도 이 경로를 쓴다.
+ * 웹의 투표 상세는 /{언어}/vote/{id} 이므로 이 경로를 웹 주소로 바꾼다. 빠지면 PC 에서 연 QR 링크가 404 가 된다.
+ */
+describe('next.config.js 앱 딥링크 주소 (/vote/detail/{id})', () => {
+  it.each([
+    ['/vote/detail/348', '/vote/348'],
+    ['/ko/vote/detail/348', '/ko/vote/348'],
+    ['/zh-cn/vote/detail/348', '/zh-cn/vote/348'],
+  ])('%s 를 %s 로 보낸다', async (pathname, destination) => {
+    expect(await resolveConfigRedirect(pathname)).toBe(destination);
+    expect(await resolveConfigRedirect(pathname, true)).toBe(destination);
+  });
+
+  it.each([
+    // 목적지가 다시 걸리면 연쇄가 끝나지 않는다
+    '/vote/348',
+    '/ko/vote/348',
+    // 투표 번호가 아닌 값과 더 깊은 경로
+    '/vote/detail',
+    '/vote/detail/undefined',
+    '/vote/detail/348x',
+    '/vote/detail/-1',
+    '/vote/detail/348/extra',
+    '/ko/vote/detail/undefined',
+    // 정규 언어가 아닌 접두어와 API
+    '/xx/vote/detail/348',
+    '/api/vote/detail/348',
+    '/api/vote/348/detail',
+  ])('%s 는 건드리지 않는다', async (pathname) => {
+    expect(await resolveConfigRedirect(pathname)).toBeNull();
+  });
+
+  it.each([
+    ['/vote/detail/348', ['/vote/detail/348', '/vote/348', '/en/vote/348']],
+    ['/ko/vote/detail/348', ['/ko/vote/detail/348', '/ko/vote/348']],
+  ])('%s 는 투표 상세에서 끝난다', async (start, chain) => {
+    expect(await follow(start)).toEqual(chain);
+    expect(await follow(start, true)).toEqual(chain);
+  });
+
+  it('언어가 붙은 규칙은 정규 언어 12개만 받는다', async () => {
+    const localized = (await loadRedirects()).filter(({ source }) => /^\/:lang\([^)]+\)\/vote\/detail\//.test(source));
+
+    expect(localized).toHaveLength(1);
+    expect(localized[0].source.match(/^\/:lang\(([^)]+)\)/)?.[1].split('|')).toEqual([...SUPPORTED_LANGUAGES]);
   });
 });
 
