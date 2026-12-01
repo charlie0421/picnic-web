@@ -102,6 +102,7 @@ function webhook(body: unknown, options: SendOptions = {}) {
 
 beforeEach(() => {
   vi.stubEnv('PORTONE_WEBHOOK_SECRET', SECRET);
+  vi.stubEnv('PORTONE_HOSTED_CHANNELS', '');
   mocks.payment = paidPayment();
   mocks.verifyError = null;
   mocks.profile = { deleted_at: null };
@@ -130,6 +131,17 @@ describe('PortOne webhook — 서명 검증 (Standard Webhooks, #77)', () => {
     expect(mocks.verifyPortOnePayment).toHaveBeenCalledWith('pay_1');
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
     expect(mocks.rpc.mock.calls[0][0]).toBe('process_portone_capture');
+  });
+
+  it.each([
+    { ...paidEvent('web_11111111-1111-4111-8111-111111111111'), type: 'Transaction.Paid' },
+    { ...paidEvent('web_11111111-1111-4111-8111-111111111111'), type: 'Transaction.Cancelled' },
+    { payment_id: 'web_11111111-1111-4111-8111-111111111111', status: 'Cancelled' },
+  ])('keeps web orders retryable after legacy signature validation: %j', async event => {
+    const response = await POST(webhook(event));
+    expect(response.status).toBe(503);
+    expect(mocks.verifyPortOnePayment).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
   it('다른 시크릿으로 만든 서명은 401, 조회·적립 0', async () => {

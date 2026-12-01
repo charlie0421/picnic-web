@@ -48,6 +48,7 @@ const MODES = {
   '[lang]/(main)/media/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(main)/privacy/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(main)/terms/page.tsx': { kind: 'force-dynamic' },
+  '[lang]/(main)/terms/star-candy-refunds/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(main)/rewards/page.tsx': { kind: 'isr', revalidate: 60 },
   '[lang]/(main)/rewards/[id]/page.tsx': { kind: 'isr', revalidate: 300, onDemand: true },
   '[lang]/(main)/star-candy/page.tsx': { kind: 'force-dynamic' },

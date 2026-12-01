@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { getPolicy } from '@/lib/data-fetching/server/policy-service';
 import { brandName } from '@/app/[lang]/utils/metadata-utils';
+import { WebCardRefundTerms } from '@/components/common/WebCardRefundTerms';
 
 // 동적 유지: getPolicy 가 쿠키 클라이언트를 쓴다. ISR 전환은 범위 밖(스펙 §7).
 export const dynamic = 'force-dynamic';
@@ -121,6 +122,11 @@ export default async function TermsPage({ params }: TermsPageProps) {
              {policy.content}
            </ReactMarkdown>
           </div>
+          {(lang === 'ko' || lang === 'en') && (
+            <div className="mt-8 border-t border-gray-200 pt-6">
+              <WebCardRefundTerms language={lang} />
+            </div>
+          )}
         </main>
 
         {/* 하단 정보 */}
@@ -173,4 +179,4 @@ export async function generateMetadata({ params }: TermsPageProps) {
         : 'Check out Picnic\'s Terms of Service.',
     },
   };
-} 
+}
