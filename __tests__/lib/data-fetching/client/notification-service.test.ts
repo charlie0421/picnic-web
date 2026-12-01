@@ -435,11 +435,12 @@ describe('NotificationInboxService', () => {
 
   describe('getUnreadCount', () => {
     const answer = (result: { count: number | null; error: unknown }) => {
-      const second = vi.fn(async () => result);
+      const abortSignal = vi.fn(async (_signal: AbortSignal) => result);
+      const second = vi.fn(() => ({ abortSignal, then: (done: (value: typeof result) => unknown) => Promise.resolve(result).then(done) }));
       const first = vi.fn(() => ({ eq: second }));
       const select = vi.fn(() => ({ eq: first }));
       mockFrom.mockReturnValue({ select });
-      return { select, first, second };
+      return { select, first, second, abortSignal };
     };
 
     it('counts the unread rows of the given user, and asks the auth server nothing', async () => {
@@ -450,6 +451,17 @@ describe('NotificationInboxService', () => {
       expect(first).toHaveBeenCalledWith('user_id', 'user-1');
       expect(second).toHaveBeenCalledWith('is_read', false);
       expect(mockGetUser).not.toHaveBeenCalled();
+    });
+
+    it('can be cancelled, and a cancelled count is not a warning', async () => {
+      const { abortSignal } = answer({ count: null, error: { message: 'AbortError: The user aborted a request.' } });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cancel = new AbortController();
+      cancel.abort();
+      expect(await NotificationInboxService.getUnreadCount('user-1', cancel.signal)).toBe(0);
+      expect(abortSignal).toHaveBeenCalledWith(cancel.signal);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
     });
 
     it.each([['an error', { count: null, error: { message: 'Count error' } }], ['no rows', { count: null, error: null }]])('returns 0 on %s', async (_label, result) => {

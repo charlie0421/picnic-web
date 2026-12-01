@@ -67,12 +67,12 @@ const Header: React.FC = () => {
     setHasHydrated(true);
   }, []);
 
-  // 로그인 다이얼로그 경로에서 복귀 시 프로필이 아직 없다면 즉시 로드
+  // 로그인 다이얼로그 경로에서 복귀 시 프로필이 아직 없거나, 늦게 온 이전 계정의 프로필이면 즉시 로드
   useEffect(() => {
-    if (isAuthenticated && user?.id && !userProfile) {
+    if (isAuthenticated && user?.id && userProfile?.id !== user.id) {
       try { loadUserProfile(user.id); } catch {}
     }
-  }, [isAuthenticated, user?.id, !!userProfile, loadUserProfile]);
+  }, [isAuthenticated, user?.id, userProfile?.id, loadUserProfile]);
 
   const handleMobileMenuClick = () => {
     if (!isMobileMenuOpen && globalLoading) forceStopLoading();

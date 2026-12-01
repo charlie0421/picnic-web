@@ -33,7 +33,7 @@ describe('useUnreadNotificationCount', () => {
   it('asks once at the start and then every 30 seconds, for the given user', async () => {
     const { result } = await open();
     expect(result.current).toBe(3);
-    expect(mocks.count.mock.calls).toEqual([['user-1']]);
+    expect(mocks.count.mock.calls.map(([id]) => id)).toEqual(['user-1']);
     mocks.count.mockResolvedValue(4);
     await pass(29_999);
     expect(mocks.count).toHaveBeenCalledTimes(1);
@@ -117,6 +117,28 @@ describe('useUnreadNotificationCount', () => {
     expect(mocks.count.mock.calls.length - first).toBe(1);
   });
 
+  it.each([
+    ['the tab is hidden', async () => { await setVisibility('hidden'); }],
+    ['another user is on screen', async (view: Awaited<ReturnType<typeof open>>) => { view.rerender({ id: 'user-2' }); }],
+    ['the header is gone', async (view: Awaited<ReturnType<typeof open>>) => { view.unmount(); }],
+    ['the next count takes over', async () => { await pass(30_000); }],
+  ])('cancels the request in flight when %s', async (_label, happen) => {
+    mocks.count.mockImplementation(() => new Promise<number>(() => {}));
+    const view = await open();
+    const signal = mocks.count.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    await happen(view);
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('asks on a focus right after a regular count', async () => {
+    await open();
+    await pass(30_000);
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(mocks.count).toHaveBeenCalledTimes(3);
+  });
+
   it('a tab that opens hidden waits until it is visible', async () => {
     visibility = 'hidden';
     const { result } = await open();
@@ -194,7 +216,7 @@ describe('useUnreadNotificationCount', () => {
     await act(async () => { finish[1](1); });
     await act(async () => { finish[0](99); });
     expect(result.current).toBe(1);
-    expect(mocks.count.mock.calls).toEqual([['user-1'], ['user-2']]);
+    expect(mocks.count.mock.calls.map(([id]) => id)).toEqual(['user-1', 'user-2']);
   });
 
   it('never shows the number of the previous user', async () => {

@@ -18,20 +18,24 @@ export function useUnreadNotificationCount(userId: string | null): number {
   useEffect(() => {
     if (!userId) return;
 
-    let pending: { at: number; outdated: boolean } | null = null;
-    let startedAt = 0;
+    let pending: { at: number; outdated: boolean; request: AbortController } | null = null;
+    let resumedAt = 0;
     let timer: ReturnType<typeof setInterval> | undefined;
 
+    const drop = () => {
+      pending?.request.abort();
+      pending = null;
+    };
     const refresh = async () => {
       if (document.visibilityState === 'hidden') return;
       // 답이 없는 요청은 다음 차례가 대신한다.
       if (pending && Date.now() - pending.at < INTERVAL_MS) return;
-      const mine = { at: Date.now(), outdated: false };
+      drop();
+      const mine = { at: Date.now(), outdated: false, request: new AbortController() };
       pending = mine;
-      startedAt = mine.at;
       let count: number | null = null;
       try {
-        count = await NotificationInboxService.getUnreadCount(userId);
+        count = await NotificationInboxService.getUnreadCount(userId, mine.request.signal);
       } catch (error) {
         console.error('읽지 않은 알림 개수 조회 실패:', error);
       }
@@ -44,13 +48,14 @@ export function useUnreadNotificationCount(userId: string | null): number {
     const follow = () => {
       clearInterval(timer);
       timer = undefined;
-      pending = null;
+      drop();
       if (document.visibilityState === 'hidden') return;
       timer = setInterval(refresh, INTERVAL_MS);
+      resumedAt = Date.now();
       refresh();
     };
     const onFocus = () => {
-      if (Date.now() - startedAt >= FOCUS_GAP_MS) refresh();
+      if (Date.now() - resumedAt >= FOCUS_GAP_MS) refresh();
     };
     // 세는 동안 알림을 읽었으면 그 답은 이미 낡았다. 끝난 뒤 다시 센다.
     const onRead = () => {
@@ -64,7 +69,7 @@ export function useUnreadNotificationCount(userId: string | null): number {
     window.addEventListener('notification-read', onRead);
 
     return () => {
-      pending = null;
+      drop();
       clearInterval(timer);
       document.removeEventListener('visibilitychange', follow);
       window.removeEventListener('focus', onFocus);

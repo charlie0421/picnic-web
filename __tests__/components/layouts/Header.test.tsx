@@ -11,7 +11,7 @@ const multiplePortals = [
 ];
 
 const mockUseMenu = vi.fn();
-const mocks = vi.hoisted(() => ({ auth: { user: null as { id: string } | null, userProfile: null as { id: string } | null, isAuthenticated: false }, unread: vi.fn((_userId: string | null) => 0) }));
+const mocks = vi.hoisted(() => ({ auth: { user: null as { id: string } | null, userProfile: null as { id: string } | null, isAuthenticated: false }, unread: vi.fn((_userId: string | null) => 0), load: vi.fn(async (_userId: string) => null) }));
 
 vi.mock('@/hooks/useUnreadNotificationCount', () => ({ useUnreadNotificationCount: mocks.unread }));
 
@@ -23,7 +23,7 @@ vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({
     ...mocks.auth,
     isLoading: false,
-    loadUserProfile: vi.fn(),
+    loadUserProfile: mocks.load,
   }),
 }));
 
@@ -103,6 +103,23 @@ describe('Header', () => {
     render(<Header />);
     expect(mocks.unread.mock.calls.every(([userId]) => userId === asked)).toBe(true);
     expect(mocks.unread).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['there is none', 'user-1', null, ['user-1']],
+    ['it belongs to the previous account', 'user-1', 'admin-1', ['user-1']],
+    ['it belongs to the account', 'user-1', 'user-1', []],
+  ])('reads the profile when %s', (_label, id, profileId, loaded) => {
+    mocks.auth = { user: { id }, userProfile: profileId ? { id: profileId } : null, isAuthenticated: true };
+    const { rerender } = render(<Header />);
+    rerender(<Header />);
+    expect(mocks.load.mock.calls.map(([userId]) => userId)).toEqual(loaded);
+  });
+
+  it('reads no profile after the logout', () => {
+    mocks.auth = { user: null, userProfile: { id: 'admin-1' }, isAuthenticated: false };
+    render(<Header />);
+    expect(mocks.load).not.toHaveBeenCalled();
   });
 
   it('shows the number of unread notifications', () => {

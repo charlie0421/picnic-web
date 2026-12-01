@@ -214,19 +214,20 @@ export class NotificationInboxService {
    * 읽지 않은 알림 개수 조회
    * 헤더 배지용으로 사용. 회원번호는 부르는 쪽이 안다. 본인 행만 읽는 것은 DB 정책(RLS)이 지킨다.
    */
-  static async getUnreadCount(userId: string): Promise<number> {
+  static async getUnreadCount(userId: string, signal?: AbortSignal): Promise<number> {
     try {
       const supabase = createBrowserSupabaseClient();
 
       // 개인 알림 중 읽지 않은 것만 카운트
-      const { count, error } = await supabase
+      const unread = supabase
         .from('user_notifications')
         .select('*', { count: 'exact', head: true })
         .eq('user_id', userId)
         .eq('is_read', false);
+      const { count, error } = await (signal ? unread.abortSignal(signal) : unread);
 
       if (error) {
-        console.warn('읽지 않은 알림 개수 조회 실패:', error);
+        if (!signal?.aborted) console.warn('읽지 않은 알림 개수 조회 실패:', error);
         return 0;
       }
 
