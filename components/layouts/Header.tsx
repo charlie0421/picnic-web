@@ -4,7 +4,6 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useMenu } from '@/hooks/useMenu';
-import { useLocaleRouter } from '@/hooks/useLocaleRouter';
 import { useAuth } from '@/hooks/useAuth';
 import { useGlobalLoading } from '@/contexts/GlobalLoadingContext';
 import { useTranslations } from '@/hooks/useTranslations';
@@ -19,7 +18,6 @@ const Header: React.FC = () => {
   const pathname = usePathname();
   const { isAdmin, portalMenuItems, activePortal } = useMenu();
   const { user, isAuthenticated, isLoading: authLoading, userProfile, loadUserProfile } = useAuth();
-  const { getLocalizedPath } = useLocaleRouter();
   
   const { isLoading: globalLoading, forceStopLoading } = useGlobalLoading();
   const { tDynamic: t, translations } = useTranslations();
@@ -95,8 +93,6 @@ const Header: React.FC = () => {
   const openMenuLabel = (t('common.menu.openMenu') || '').trim() || 'Open menu';
 
   const isAuthLoading = authLoading || !hasHydrated;
-  const onChartHost = hasHydrated && window.location.hostname === 'chart.picnic.fan';
-  const HomeLink = onChartHost ? 'a' : NavigationLink;
 
   const renderProfileIcon = () => (
     isAuthLoading ? (
@@ -111,9 +107,9 @@ const Header: React.FC = () => {
       <div className='container mx-auto px-2 sm:px-4 py-2'>
         <div className='flex items-center justify-between w-full gap-2 sm:gap-4'>
           <div className='flex items-center gap-2 sm:gap-4 flex-1 min-w-0'>
-            <HomeLink href={onChartHost ? `https://www.picnic.fan${getLocalizedPath('/')}` : '/'} className='flex items-center flex-shrink-0'>
+            <NavigationLink href='/' className='flex items-center flex-shrink-0'>
               <Image src='/images/logo.webp' alt='logo' width={40} height={40} priority className='w-8 h-8 sm:w-10 sm:h-10 rounded-lg' />
-            </HomeLink>
+            </NavigationLink>
             <span className='flex-shrink-0 inline-flex items-center rounded-md bg-orange-500 px-1.5 py-0.5 text-[10px] sm:text-xs font-extrabold uppercase tracking-wider text-white'>
               Beta
             </span>

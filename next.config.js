@@ -185,6 +185,19 @@ const nextConfig = {
   
   async redirects() {
     return [
+      // chart.picnic.fan 의 첫 화면과 언어 주소. 아래의 투표 목록 규칙보다 먼저 와야 한다. 나머지 경로는 middleware 가 보낸다.
+      {
+        source: '/',
+        has: [{ type: 'host', value: 'chart\\.picnic\\.fan' }],
+        destination: 'https://www.picnic.fan/charts',
+        permanent: false
+      },
+      {
+        source: '/:lang(en|ko|zh-cn|zh-tw|ja|id|es|bn|tl|th|vi|my)',
+        has: [{ type: 'host', value: 'chart\\.picnic\\.fan' }],
+        destination: 'https://www.picnic.fan/:lang/charts',
+        permanent: false
+      },
       // 진입 경로를 페이지 함수 없이 최종 투표 목록으로 바로 보낸다.
       { source: '/', destination: '/en/vote', permanent: false },
       {

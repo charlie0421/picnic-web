@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from "./config/settings";
 import { createServerClient } from '@supabase/ssr';
-import { AUTH_CALLBACK_PATH, STATIC_ASSET_PATH, decideLocaleRoute, resolvePreferredLanguage } from './lib/i18n/locale-routing';
+import { AUTH_CALLBACK_PATH, STATIC_ASSET_PATH, decideLocaleRoute } from './lib/i18n/locale-routing';
 import { chartHostPath } from './lib/charts/contract';
 import { createSessionCookieStore } from './lib/supabase/session-cookies';
 
@@ -25,32 +25,16 @@ function buildForwardedRequestHeaders(req: NextRequest): Headers {
 }
 
 export async function middleware(req: NextRequest) {
-  const host = req.headers.get('host');
-  if (host?.toLowerCase() === 'chart.picnic.fan') {
+  // chart.picnic.fan 은 화면을 갖지 않는다. 모두 www 로 보낸다. 로그인 쿠키가 호스트 전용이라 여기서는 로그인이 이어지지 않는다.
+  // 첫 화면과 언어 주소는 next.config.js 의 리다이렉트가 middleware 보다 먼저 보낸다.
+  if (req.headers.get('host')?.toLowerCase() === 'chart.picnic.fan') {
     const path = req.nextUrl.pathname;
-    const preferred = resolvePreferredLanguage({
-      referer: req.headers.get('referer'), host, cookieLocale: req.cookies.get('locale')?.value ?? null,
-      acceptLanguage: req.headers.get('accept-language'),
-    });
-    const chartPath = chartHostPath(host, path, preferred);
-    if (chartPath || /^\/charts(?:\/(?:business|artists))?\/?$/.test(path)) {
-      const target = new URL('https://chart.picnic.fan');
-      target.pathname = chartPath ?? `/${preferred}${path}`;
-      target.search = req.nextUrl.search;
-      const res = NextResponse.redirect(target, 307);
-      res.headers.set('Cache-Control', 'private, no-store');
-      return res;
-    }
-    const chartRoute = /^\/([^/]+)\/charts(?:\/(?:business|artists))?\/?$/.exec(path);
-    if (chartRoute && (SUPPORTED_LANGUAGES as readonly string[]).includes(chartRoute[1])) {
-      return NextResponse.next({ request: { headers: buildForwardedRequestHeaders(req) } });
-    }
     if (!STATIC_ASSET_PATH.test(path) && !path.startsWith('/api/') && !path.startsWith('/_next/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return new NextResponse(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
       }
       const target = new URL('https://www.picnic.fan');
-      target.pathname = path;
+      target.pathname = chartHostPath(path);
       target.search = req.nextUrl.search;
       return NextResponse.redirect(target, 307);
     }

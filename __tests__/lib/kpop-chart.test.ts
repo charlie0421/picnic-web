@@ -122,11 +122,11 @@ describe('public chart boundary', () => {
     expect(() => parseChartSnapshot({ ...input, series: [{ ...series[0], days: null }] }, daily)).toThrow();
     expect(() => parseChartSnapshot({ ...input, series_granularity: null }, daily)).toThrow();
   });
-  it('routes only the exact chart host, and links stay on the host the visitor is on', () => {
-    expect(chartHostPath('chart.picnic.fan', '/ko', 'en')).toBe('/ko/charts');
-    expect(chartHostPath('chart.picnic.fan', '/', 'ja')).toBe('/ja/charts');
-    expect(chartHostPath('chart.picnic.fan.evil.test', '/', 'ko')).toBeNull();
-    expect(chartHostPath('chart.picnic.fan', '/en/vote', 'en')).toBeNull();
+  it('names the path of the main site for the chart host, and links stay on the host the visitor is on', () => {
+    expect(chartHostPath('/ko')).toBe('/ko/charts');
+    expect(chartHostPath('/')).toBe('/charts');
+    expect(chartHostPath('/en/vote')).toBe('/en/vote');
+    expect(chartHostPath('/xx')).toBe('/xx');
     expect(chartHref('ko')).toBe('/ko/charts');
     expect(chartHref('zh-tw')).toBe('/zh-tw/charts');
     expect(chartHref('xx')).toBe('/en/charts');
