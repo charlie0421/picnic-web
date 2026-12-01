@@ -1,5 +1,7 @@
 import 'server-only';
 import { Webhook } from '@portone/server-sdk';
+import { after } from 'next/server';
+import { logSafeWarn } from '@/utils/log-safe-error';
 import { boundedId, record, type PortOneEnvironment } from '../portone-test/protocol';
 import { readPortOneHostedChannels, type HostedChannels } from './config';
 import { HOSTED_EVENT_CONTRACT, type HostedEvent, type HostedEventReceipt, type HostedWebhookEventType } from './repository';
@@ -47,6 +49,32 @@ const defaults: Options = {
   receive: event => createPortOneHostedDependencies().repository.receiveHostedEvent(event),
 };
 
+function scheduleHostedRecovery(environment: PortOneEnvironment, wakeSecret: string) {
+  try {
+    after(async () => {
+      try {
+        const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        if (!url) throw new Error('RECOVERY_WORKER_UNAVAILABLE');
+        const endpoint = new URL('/functions/v1/portone-hosted-recovery', url);
+        if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) throw new Error('RECOVERY_WORKER_UNAVAILABLE');
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-portone-wake-secret': wakeSecret },
+          body: JSON.stringify({ environment }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) logSafeWarn('payment.portone.webhook.recovery.failed', undefined, { httpStatus: response.status });
+        await response.body?.cancel().catch(() => undefined);
+      } catch {
+        logSafeWarn('payment.portone.webhook.recovery.failed', undefined);
+      }
+    });
+  } catch {
+    logSafeWarn('payment.portone.webhook.recovery.failed', undefined);
+  }
+}
+
 /**
  * Hosted web_ notifications become durable unverified hints. Returns null when the delivery is not a hosted order,
  * so the existing handler keeps its routing. A 2xx means only that the hint is durably handled, never payment proof.
@@ -77,5 +105,11 @@ export async function handlePortOneHostedWebhook(rawBody: string, headers: Heade
   } catch { return respond({ error: 'WEB_PAYMENT_NOTIFICATION_UNAVAILABLE' }, 503); }
   // A local TEST drill can share the store secret; its web_ orders are not hosted orders and keep their own path.
   if (receipt.outcome === 'IGNORED' && receipt.reasonCode === 'UNKNOWN_PAYMENT') return null;
+  const wakeSecret = process.env.PORTONE_HOSTED_WAKE_SECRET;
+  // The durable receipt is saved before attempting wake-up. Cron can still process it if this call fails.
+  if (wakeSecret && process.env.PORTONE_HOSTED_WAKE_ENVIRONMENT === environment && eventType === 'TRANSACTION_PAID'
+    && receipt.outcome === 'ACCEPTED' && !receipt.replayed && receipt.orderId) {
+    scheduleHostedRecovery(environment, wakeSecret);
+  }
   return respond({ received: true }, 200);
 }
