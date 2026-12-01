@@ -85,6 +85,6 @@ describe('/api/auth/callback with a revoked session cookie and a preserved verif
     const res = await GET(new Request('https://www.picnic.fan/api/auth/callback?code=oauth-code&next=%2Fko%2Fvote'));
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/token?grant_type=pkce'))).toBe(false);
-    expect(res.headers.get('location')).toBe('https://www.picnic.fan/ko/login?error=auth_exchange_failed');
+    expect(res.headers.get('location')).toBe('https://www.picnic.fan/ko/login/error?reason=exchange_failed');
   });
 });

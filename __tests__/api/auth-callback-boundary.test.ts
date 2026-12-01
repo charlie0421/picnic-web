@@ -111,7 +111,7 @@ describe('GET /api/auth/callback — canonical redirect boundary', () => {
     const location = response.headers.get('location');
     expect(location).not.toBeNull();
     expect(new URL(location!).origin).toBe('https://www.picnic.fan');
-    expect(new URL(location!).pathname).toMatch(/^\/[a-z-]+\/login$/);
+    expect(new URL(location!).pathname).toMatch(/^\/[a-z-]+\/login\/error$/);
     expect(location).not.toContain('provider');
   });
 
@@ -149,9 +149,9 @@ describe('GET /api/auth/callback — canonical redirect boundary', () => {
   });
 
   it.each([
-    ['탈퇴 계정', { data: { deleted_at: '2026-01-01T00:00:00Z' }, error: null }, 'withdrawn'],
-    ['탈퇴 여부 조회 실패', { data: null, error: { message: 'timeout' } }, 'auth_check_failed'],
-  ])('%s는 세션을 폐기하고 로그인으로 보낸다(fail-closed)', async (_label, profileResult, errorParam) => {
+    ['탈퇴 계정', { data: { deleted_at: '2026-01-01T00:00:00Z' }, error: null }, '/ja/login?error=withdrawn'],
+    ['탈퇴 여부 조회 실패', { data: null, error: { message: 'timeout' } }, '/ja/login/error?reason=check_failed'],
+  ])('%s는 세션을 폐기하고 안내로 보낸다(fail-closed)', async (_label, profileResult, target) => {
     mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
     mocks.from.mockReturnValue({
       select: () => ({ eq: () => ({ maybeSingle: async () => profileResult }) }),
@@ -161,8 +161,7 @@ describe('GET /api/auth/callback — canonical redirect boundary', () => {
     const location = new URL(response.headers.get('location')!);
 
     expect(mocks.signOut).toHaveBeenCalled();
-    expect(location.pathname).toBe('/ja/login');
-    expect(location.searchParams.get('error')).toBe(errorParam);
+    expect(location.pathname + location.search).toBe(target);
   });
 
   it('탈퇴 계정의 세션 폐기가 던져도 이 로그인의 세션 쿠키는 남지 않는다', async () => {

@@ -105,6 +105,12 @@ export class AuthServer {
   exchanged = 0;
   padding = 0;
   withdrawn = false;
+  /** 회원 조회가 실패한다. */
+  profileFails = false;
+  /** 코드 교환이 읽을 수 없는 답을 준다(auth-js 는 이때 오류를 돌려주지 않고 던진다). */
+  exchangeBroken = false;
+  /** 로그아웃 요청의 범위(local·global). */
+  logoutScopes: (string | null)[] = [];
   /** 500 이면 Supabase 로그아웃이 실패한다(auth-js 는 이때 세션을 지우지 않는다). */
   logoutStatus = 204;
   private sequence = 0;
@@ -127,14 +133,17 @@ export class AuthServer {
     }
     if (url.includes('/token?grant_type=pkce')) {
       this.exchanged += 1;
+      if (this.exchangeBroken) return new Response('null', { status: 200, headers: { 'content-type': 'application/json' } });
       return json(this.issue('login'));
     }
     if (url.includes('/rest/v1/user_profiles')) {
+      if (this.profileFails) return json({ message: 'timeout' }, 500);
       const profile = this.withdrawn ? { deleted_at: '2026-01-01T00:00:00Z' } : null;
       const single = new Headers(init?.headers).get('accept')?.includes('pgrst.object');
       return json(single ? profile ?? {} : profile);
     }
     if (url.includes('/auth/v1/user')) return json(session('unused', nowSeconds() + 3600).user);
+    if (url.includes('/auth/v1/logout')) this.logoutScopes.push(new URL(url).searchParams.get('scope'));
     if (url.includes('/auth/v1/logout')) return this.logoutStatus === 204 ? new Response(null, { status: 204 }) : json({ message: 'down' }, this.logoutStatus);
     return json({}, 404);
   };

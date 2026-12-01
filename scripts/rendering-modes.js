@@ -40,6 +40,8 @@ const MODES = {
   // ── app/[lang] ─────────────────────────────────────────────────────────────
   '[lang]/page.tsx': { kind: 'redirect' },
   '[lang]/(auth)/login/page.tsx': { kind: 'static-shell' },
+  '[lang]/(auth)/login/error/page.tsx': { kind: 'static-shell' },
+  '[lang]/(auth)/auth/auth-code-error/page.tsx': { kind: 'redirect' },
   '(business)/[lang]/charts/artists/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(main)/charts/page.tsx': { kind: 'isr', revalidate: 3600 },
   '[lang]/(main)/concert2025/page.tsx': { kind: 'force-static', revalidate: 86400 },

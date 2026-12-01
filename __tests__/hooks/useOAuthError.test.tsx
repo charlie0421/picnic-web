@@ -5,54 +5,61 @@ const mocks = vi.hoisted(() => ({ replace: vi.fn(), dialog: vi.fn(async () => {}
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: mocks.replace }), useSearchParams: () => mocks.params }));
 vi.mock('@/components/ui/Dialog/DialogProvider', () => ({ useWithdrawnUserDialog: () => mocks.dialog }));
 vi.mock('@/hooks/useTranslationReady', () => ({ useTranslationReady: () => mocks.ready }));
-vi.mock('@/stores/languageStore', () => ({ useLanguageStore: () => ({ t: (key: string) => (mocks.ready ? `[${key}]` : '') }) }));
+vi.mock('@/stores/languageStore', () => ({ useLanguageStore: () => ({ t: (key: string) => (mocks.ready ? `[${key}]` : ''), currentLanguage: 'ja' }) }));
 
 import { useOAuthError } from '@/hooks/auth/useOAuthError';
 
-const setError = vi.fn();
 beforeEach(() => {
   mocks.replace.mockClear();
   mocks.dialog.mockClear();
-  setError.mockClear();
-  mocks.ready = false;
+  mocks.ready = true;
+  localStorage.clear();
 });
 
 describe('useOAuthError', () => {
-  it('keeps the error in the address until the message can be shown', () => {
+  it.each([
+    ['error=auth_exchange_failed', 'exchange_failed'],
+    ['error=auth_code_missing', 'exchange_failed'],
+    ['error=auth_check_failed', 'check_failed'],
+    ['error=server_error&error_description=Secret', 'exchange_failed'],
+    ['error=access_denied', 'cancelled'],
+    ['error=access_denied&error_code=user_banned', 'exchange_failed'],
+  ])('an error that still arrives at the login page (%s) goes to the error screen', (query, reason) => {
+    mocks.params = new URLSearchParams(query);
+    renderHook(() => useOAuthError(true));
+    expect(mocks.replace).toHaveBeenCalledTimes(1);
+    expect(mocks.replace).toHaveBeenCalledWith(`/ja/login/error?reason=${reason}`);
+    expect(mocks.dialog).not.toHaveBeenCalled();
+  });
+
+  it('a state mismatch also forgets where the login started', () => {
+    localStorage.setItem('auth_return_url', '/ja/vote');
+    mocks.params = new URLSearchParams('error=bad_oauth_state');
+    renderHook(() => useOAuthError(true));
+    expect(localStorage.getItem('auth_return_url')).toBeNull();
+    expect(mocks.replace).toHaveBeenCalledWith('/ja/login/error?reason=exchange_failed');
+  });
+
+  it('waits until the language is known', () => {
+    mocks.ready = false;
     mocks.params = new URLSearchParams('error=auth_exchange_failed');
-    window.history.replaceState(null, '', '/ko/login?error=auth_exchange_failed&returnTo=%2Fvote');
-    const { rerender } = renderHook(() => useOAuthError(true, setError));
-    expect(setError).not.toHaveBeenCalled();
+    const { rerender } = renderHook(() => useOAuthError(true));
     expect(mocks.replace).not.toHaveBeenCalled();
     act(() => { mocks.ready = true; });
     rerender();
-    expect(setError).toHaveBeenCalledWith('[login_error_oauth_issue]');
-    // 주소만 고친다. router.replace 는 페이지를 다시 만들어 문구를 지운다.
-    expect(mocks.replace).not.toHaveBeenCalled();
-    expect(window.location.search).toBe('?returnTo=%2Fvote');
+    expect(mocks.replace).toHaveBeenCalledWith('/ja/login/error?reason=exchange_failed');
   });
 
   it('shows the withdrawn dialog with its text', () => {
     mocks.params = new URLSearchParams('error=withdrawn');
-    mocks.ready = true;
-    renderHook(() => useOAuthError(true, setError));
+    renderHook(() => useOAuthError(true));
     expect(mocks.dialog).toHaveBeenCalledWith({ title: '[error_message_withdrawal]', description: '[error_message_withdrawal]' });
+    expect(mocks.replace.mock.calls.flat().join()).not.toContain('/login/error');
   });
 
-  it('keeps the earlier messages', () => {
-    mocks.ready = true;
-    mocks.params = new URLSearchParams('error=bad_oauth_state');
-    renderHook(() => useOAuthError(true, setError));
-    expect(setError).toHaveBeenLastCalledWith('[login_error_security_cancel]');
-    mocks.params = new URLSearchParams('error=auth_code_missing');
-    renderHook(() => useOAuthError(true, setError));
-    expect(setError).toHaveBeenLastCalledWith('[login_error_auth]: auth_code_missing');
-  });
-
-  it('does nothing without an error', () => {
-    mocks.ready = true;
-    mocks.params = new URLSearchParams();
-    renderHook(() => useOAuthError(true, setError));
-    expect(setError).not.toHaveBeenCalled();
+  it.each(['', 'error='])('does nothing without an error (%j)', (query) => {
+    mocks.params = new URLSearchParams(query);
+    renderHook(() => useOAuthError(true));
+    expect(mocks.replace).not.toHaveBeenCalled();
   });
 });

@@ -70,6 +70,40 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(response.headers.getSetCookie().join('\n')).not.toMatch(/domain=|secure/i);
   });
 
+  it.each([204, 500])('a login that could not be checked is dropped alone (logout %s)', async (logoutStatus) => {
+    server.profileFails = true;
+    server.logoutStatus = logoutStatus;
+    const browser = new Browser();
+    browser.put(session('before', nowSeconds() + 3000), 'host');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser, '/ja/vote');
+    expect(response.headers.get('location')).toBe(`${SITE}/ja/login/error?reason=check_failed`);
+    expect(server.exchanged).toBe(1);
+    expect(server.logoutScopes).toEqual(['local']); // 다른 기기의 세션은 끊지 않는다
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(browser.hostSession()?.refresh_token).toBe('before');
+  });
+
+  it('a withdrawn account is logged out everywhere', async () => {
+    server.withdrawn = true;
+    const browser = new Browser();
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    await signIn(browser, '/ja/vote');
+    expect(server.logoutScopes).toEqual(['global']);
+  });
+
+  it('an exchange that throws ends on the error screen and changes no session', async () => {
+    server.exchangeBroken = true;
+    const browser = new Browser();
+    browser.put(session('before', nowSeconds() + 3000), 'host');
+    browser.putCookie(VERIFIER_KEY, encoded('pkce-verifier-value'), 'host');
+    const response = await signIn(browser, '/ja/vote');
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(`${SITE}/ja/login/error?reason=exchange_failed`);
+    expect(server.exchanged).toBe(1);
+    expect(browser.hostSession()?.refresh_token).toBe('before');
+  });
+
   it.each([204, 500])('a withdrawn account keeps no session copy (logout %s)', async (logoutStatus) => {
     server.withdrawn = true;
     server.logoutStatus = logoutStatus;
@@ -83,7 +117,7 @@ describe('/api/auth/callback session cookie scope', () => {
 
   it.each([
     ['/ja/vote', 'ja'], ['/vote', 'ko'], ['https://evil.example/ja', 'ko'],
-  ])('a failed exchange (next=%s) goes to the login page of %s with a message, not to a missing page', async (next, lang) => {
+  ])('a failed exchange (next=%s) goes to the login error screen of %s, not to a missing page', async (next, lang) => {
     const browser = new Browser();
     browser.put(session('old-host', nowSeconds() - 300, {}), 'host');
     if (next === '/vote') browser.putCookie('locale', 'ko', 'host');
@@ -92,8 +126,8 @@ describe('/api/auth/callback session cookie scope', () => {
     const location = new URL(response.headers.get('location')!);
     expect(server.exchanged).toBe(0);
     expect(location.origin).toBe(SITE);
-    expect(location.pathname).toBe(`/${lang}/login`);
-    expect([...location.searchParams]).toEqual([['error', 'auth_exchange_failed']]);
+    expect(location.pathname).toBe(`/${lang}/login/error`);
+    expect([...location.searchParams]).toEqual([['reason', 'exchange_failed']]);
   });
 
   it('the callback of a user who still has a valid session replaces it', async () => {
@@ -170,9 +204,19 @@ describe('/api/auth/callback session cookie scope', () => {
     expect(new URL(response.headers.get('location')!).origin).toBe(SITE);
   });
 
-  it('a callback without a code goes to the login page too', async () => {
+  it.each([
+    ['', 'exchange_failed'], ['?error=access_denied&error_description=Secret', 'cancelled'], ['?error=user_cancelled_authorize', 'cancelled'], ['?error=server_error&error_description=Secret', 'exchange_failed'],
+  ])('a callback without a code (%s) goes to the login error screen, reason %s, and changes no cookie', async (query, reason) => {
     requestHeaders = new Headers({ host: 'www.picnic.fan' });
-    const response = await GET(new Request(`${SITE}/api/auth/callback`));
-    expect(new URL(response.headers.get('location')!).pathname).toMatch(/^\/[a-z-]+\/login$/);
+    const response = await GET(new Request(`${SITE}/api/auth/callback${query}`));
+    expect(response.headers.get('location')).toBe(`${SITE}/en/login/error?reason=${reason}`);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('an error beside a code that cannot be exchanged is a failure, not a cancellation', async () => {
+    const browser = new Browser();
+    requestHeaders = new Headers({ host: 'www.picnic.fan', cookie: browser.header() });
+    const response = await GET(new Request(`${SITE}/api/auth/callback?code=oauth-code&error=access_denied`, { headers: requestHeaders }));
+    expect(response.headers.get('location')).toBe(`${SITE}/en/login/error?reason=exchange_failed`);
   });
 });
