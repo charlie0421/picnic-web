@@ -224,6 +224,14 @@ const nextConfig = {
         destination: '/:lang/login',
         permanent: false
       },
+      // 앱 딥링크의 투표 상세 경로. 앱은 Branch 링크의 $desktop_url 에서 이 경로를 읽으므로(/vote/{id} 는 못 읽는다)
+      // 전광판 QR 의 $desktop_url 도 이 경로다. PC 에서 열면 여기로 온다. 접두어 없는 쪽의 언어는 middleware 가 붙인다.
+      { source: '/vote/detail/:id(\\d+)', destination: '/vote/:id', permanent: false },
+      {
+        source: '/:lang(en|ko|zh-cn|zh-tw|ja|id|es|bn|tl|th|vi|my)/vote/detail/:id(\\d+)',
+        destination: '/:lang/vote/:id',
+        permanent: false
+      },
       // VOTE 단독 서비스화 — 비-VOTE 서비스 진입 URL 은 VOTE 홈으로 (롤백: 이 블록 삭제)
       { source: '/goong-hap/:path*',        destination: '/vote',        permanent: false },
       { source: '/:lang/goong-hap/:path*',  destination: '/:lang/vote',  permanent: false },
