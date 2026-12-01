@@ -123,7 +123,7 @@ describe('middleware with two copies of the session cookie', () => {
     expect(browser.hostSession()?.refresh_token).toBe('new-login');
   });
 
-  it.each(['/ko/login', '/ko/login?error=auth_exchange_failed'])('a withdrawn account that reaches %s is signed out there', async (path) => {
+  it.each(['/ko/login', '/ko/login?error=auth_exchange_failed', '/ko/login/error?reason=exchange_failed'])('a withdrawn account that reaches %s is signed out there', async (path) => {
     start('current');
     server.withdrawn = true;
     const browser = new Browser();

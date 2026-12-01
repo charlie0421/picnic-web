@@ -6,6 +6,7 @@ import { createServerClient } from '@supabase/ssr';
 import { cookies, headers } from 'next/headers';
 import { createSessionCookieStore, sharedCookieDomain } from '@/lib/supabase/session-cookies';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE } from '@/config/settings';
+import { loginErrorPath, providerErrorReason } from '@/utils/login-error';
 
 function resolveCanonicalOrigin(requestUrl: URL): string {
   const configuredSiteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
@@ -51,17 +52,17 @@ function extractLangFromPath(path: string | null | undefined): string | null {
     : null;
 }
 
-/** 로그인 페이지는 /[lang]/login 구조다. 복귀 경로, locale 쿠키, 기본 언어 순으로 고른다. */
-function loginPath(
+/** 로그인 페이지와 실패 화면은 /[lang]/login 아래에 있다. 복귀 경로, locale 쿠키, 기본 언어 순으로 고른다. */
+function loginLanguage(
   cookieStore: { get(name: string): { value: string } | undefined },
   ...paths: string[]
 ): string {
   const saved = cookieStore.get('locale')?.value;
-  const lang =
+  return (
     paths.map(extractLangFromPath).find(Boolean) ||
     (saved && (SUPPORTED_LANGUAGES as readonly string[]).includes(saved) ? saved : null) ||
-    DEFAULT_LANGUAGE;
-  return `/${lang}/login`;
+    DEFAULT_LANGUAGE
+  );
 }
 
 export const GET = withSafeErrors('auth.callback.get.unhandled', async function GET(request: Request) {
@@ -123,9 +124,10 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
               logSafeError('auth.callback.signout.failed', signOutError);
             }
 
-            const withdrawnRedirectUrl = new URL(loginPath(cookieStore, nextUrl.pathname), canonicalOrigin);
-            withdrawnRedirectUrl.searchParams.set('error', profileError ? 'auth_check_failed' : 'withdrawn');
-            const withdrawnResponse = NextResponse.redirect(withdrawnRedirectUrl);
+            const lang = loginLanguage(cookieStore, nextUrl.pathname);
+            const withdrawnResponse = NextResponse.redirect(
+              new URL(profileError ? loginErrorPath('check_failed', lang) : `/${lang}/login?error=withdrawn`, canonicalOrigin),
+            );
 
             // signOut 이 실패했어도 이 로그인의 세션 쿠키는 남기지 않는다
             sessionCookies.clearSession(process.env.NEXT_PUBLIC_SUPABASE_URL!);
@@ -148,9 +150,7 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
     (isClientAuthError(error) ? logSafeWarn : logSafeError)('auth.callback.exchange.failed', error);
   }
 
-  // 로그인 페이지가 안내 문구를 보여 준다. 오류 내용은 주소에 싣지 않는다.
-  const errorRedirectUrl = new URL(loginPath(await cookies(), nextUrl.pathname), canonicalOrigin);
-  errorRedirectUrl.searchParams.set('error', 'auth_exchange_failed');
-
-  return NextResponse.redirect(errorRedirectUrl);
+  // 실패 화면이 안내한다. 오류 내용은 주소에 싣지 않는다. 코드가 없으면 제공자가 돌려준 오류로 취소를 가려낸다.
+  const reason = code ? 'exchange_failed' : providerErrorReason({ error: searchParams.get('error'), error_code: searchParams.get('error_code') });
+  return NextResponse.redirect(new URL(loginErrorPath(reason, loginLanguage(await cookies(), nextUrl.pathname)), canonicalOrigin));
 });

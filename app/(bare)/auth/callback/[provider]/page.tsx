@@ -1,6 +1,7 @@
 // app/auth/callback/[provider]/page.tsx
 import { redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
+import { loginErrorPath, providerErrorReason } from '@/utils/login-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,7 +31,7 @@ export default async function ProviderCallbackPage({
     const nextParam = encodeURIComponent(finalReturn);
     redirect(`/api/auth/callback?code=${code}&next=${nextParam}`);
   } else {
-    redirect('/login?error=auth_code_missing');
+    redirect(loginErrorPath(providerErrorReason(params ?? {})));
   }
 
   return null;

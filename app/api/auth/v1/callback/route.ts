@@ -1,6 +1,7 @@
 import { withSafeErrors } from '@/utils/with-safe-errors';
 import { NextRequest, NextResponse } from "next/server";
 import { logSafeError } from '@/utils/log-safe-error';
+import { loginErrorPath } from '@/utils/login-error';
 
 /**
  * Supabase Apple OAuth 콜백 프록시
@@ -45,7 +46,7 @@ export const GET = withSafeErrors('auth.v1.callback.get.unhandled', async functi
     // 환경 변수에서 안전한 base URL 사용 (Host 헤더 주입 방지)
     const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.BASE_URL || "https://www.picnic.fan";
 
-    return NextResponse.redirect(`${baseUrl}/?error=auth_callback_failed`);
+    return NextResponse.redirect(`${baseUrl}${loginErrorPath('exchange_failed')}`);
   }
 });
 

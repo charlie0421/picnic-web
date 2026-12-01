@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { handlePostLoginRedirect, normalizeRedirectPath } from '@/utils/auth-redirect';
 import { logAuth, AuthLog } from '@/utils/auth-logger';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { loginErrorPath } from '@/utils/login-error';
 
 const MIN_LOADING_TIME_MS = 1500;
 
@@ -119,8 +120,7 @@ export default function AuthCallbackClient() {
 
       } catch (err: any) {
         console.error('인증 처리 중 오류:', err);
-        alert(`로그인 중 문제가 발생했습니다: ${err.message}`);
-        router.replace('/login?error=auth_processing_failed');
+        router.replace(loginErrorPath('exchange_failed'));
       }
     };
 

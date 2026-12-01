@@ -224,6 +224,13 @@ const nextConfig = {
         destination: '/:lang/login',
         permanent: false
       },
+      // 2026-12-01 전의 콜백이 실패한 로그인을 보내던, 만들어진 적 없는 주소. 열어 둔 탭과 옛 배포가 아직 쓴다.
+      { source: '/auth/auth-code-error', destination: '/login/error', permanent: false },
+      {
+        source: '/:lang(en|ko|zh-cn|zh-tw|ja|id|es|bn|tl|th|vi|my)/auth/auth-code-error',
+        destination: '/:lang/login/error',
+        permanent: false
+      },
       // VOTE 단독 서비스화 — 비-VOTE 서비스 진입 URL 은 VOTE 홈으로 (롤백: 이 블록 삭제)
       { source: '/goong-hap/:path*',        destination: '/vote',        permanent: false },
       { source: '/:lang/goong-hap/:path*',  destination: '/:lang/vote',  permanent: false },
