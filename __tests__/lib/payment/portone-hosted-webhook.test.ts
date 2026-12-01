@@ -102,7 +102,7 @@ describe('immediate hosted payment recovery in Preview', () => {
   beforeEach(() => {
     vi.stubEnv('VERCEL_ENV', 'preview');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://isolated-project.supabase.co');
-    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-role-key');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test.jwt.signature');
     vi.stubGlobal('fetch', fetchWorker);
     fetchWorker.mockReset();
     fetchWorker.mockImplementation(async () => new Response(null, { status: 200 }));
@@ -126,12 +126,21 @@ describe('immediate hosted payment recovery in Preview', () => {
       new URL('https://isolated-project.supabase.co/functions/v1/portone-hosted-recovery'),
       expect.objectContaining({
         method: 'POST',
-        headers: { 'content-type': 'application/json', apikey: 'test-service-role-key' },
+        headers: { 'content-type': 'application/json', apikey: 'test.jwt.signature', Authorization: 'Bearer test.jwt.signature' },
         body: '{"environment":"TEST"}',
         redirect: 'error',
         signal: expect.any(AbortSignal),
       }),
     );
+  });
+
+  it('sends an opaque Supabase key only on apikey', async () => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'sb_secret_test_key');
+    expect((await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, options('TEST')))?.status).toBe(200);
+    const callback = deferred.mock.calls[0]?.[0];
+    if (typeof callback !== 'function') throw new Error('Expected a deferred callback');
+    await callback();
+    expect(fetchWorker.mock.calls[0]?.[1]?.headers).toEqual({ 'content-type': 'application/json', apikey: 'sb_secret_test_key' });
   });
 
   it.each([

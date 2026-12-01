@@ -58,9 +58,12 @@ function schedulePreviewRecovery() {
         if (!url || !key) throw new Error('RECOVERY_WORKER_UNAVAILABLE');
         const endpoint = new URL('/functions/v1/portone-hosted-recovery', url);
         if (endpoint.protocol !== 'https:') throw new Error('RECOVERY_WORKER_UNAVAILABLE');
+        const headers: Record<string, string> = { 'content-type': 'application/json', apikey: key };
+        // Supabase receives legacy JWT credentials as Bearer. Opaque API keys use apikey.
+        if (!key.startsWith('sb_secret_') && !key.startsWith('sb_publishable_')) headers.Authorization = `Bearer ${key}`;
         const response = await fetch(endpoint, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', apikey: key },
+          headers,
           body: JSON.stringify({ environment: 'TEST' }),
           redirect: 'error',
           signal: AbortSignal.timeout(10_000),
