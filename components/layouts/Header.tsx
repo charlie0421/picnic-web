@@ -27,8 +27,9 @@ const Header: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-  // 관리자만 센다
-  const unreadNotificationCount = useUnreadNotificationCount(isAdmin && isAuthenticated ? user?.id ?? null : null);
+  // 관리자만 센다. 계정을 바꾼 직후에는 이전 계정의 프로필이 남아 있을 수 있다.
+  const isOwnProfile = !!user && userProfile?.id === user.id;
+  const unreadNotificationCount = useUnreadNotificationCount(isAdmin && isAuthenticated && isOwnProfile ? user.id : null);
   const [hasHydrated, setHasHydrated] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);

@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import { NotificationInboxService } from '@/lib/data-fetching/client/notification-service';
 
 const INTERVAL_MS = 30_000;
+// 탭이 돌아오면 visibilitychange 와 focus 가 함께 온다. 이 안에 온 focus 는 같은 일로 본다.
+const FOCUS_GAP_MS = 1_000;
 
 /**
  * 읽지 않은 알림 수. 탭이 보이는 동안만 30초마다 센다.
@@ -11,39 +13,44 @@ const INTERVAL_MS = 30_000;
  * @param userId 셀 사람. null 이면 세지 않는다.
  */
 export function useUnreadNotificationCount(userId: string | null): number {
-  const [count, setCount] = useState(0);
+  const [counted, setCounted] = useState<{ userId: string; count: number } | null>(null);
 
   useEffect(() => {
-    if (!userId) {
-      setCount(0);
-      return;
-    }
+    if (!userId) return;
 
-    let active = true;
     let pending: { at: number; outdated: boolean } | null = null;
+    let startedAt = 0;
     let timer: ReturnType<typeof setInterval> | undefined;
 
     const refresh = async () => {
-      // 탭이 돌아오면 visibilitychange 와 focus 가 함께 온다. 한 번만 센다. 답이 없는 요청은 다음 차례가 대신한다.
+      if (document.visibilityState === 'hidden') return;
+      // 답이 없는 요청은 다음 차례가 대신한다.
       if (pending && Date.now() - pending.at < INTERVAL_MS) return;
       const mine = { at: Date.now(), outdated: false };
       pending = mine;
+      startedAt = mine.at;
+      let count: number | null = null;
       try {
-        const next = await NotificationInboxService.getUnreadCount(userId);
-        if (active && pending === mine) setCount(next);
+        count = await NotificationInboxService.getUnreadCount(userId);
       } catch (error) {
         console.error('읽지 않은 알림 개수 조회 실패:', error);
       }
+      // 그사이 탭이 숨었거나, 다른 사람으로 바뀌었거나, 다음 차례가 대신했다
       if (pending !== mine) return;
       pending = null;
-      if (active && mine.outdated) refresh();
+      if (count !== null) setCounted({ userId, count });
+      if (mine.outdated) refresh();
     };
     const follow = () => {
       clearInterval(timer);
       timer = undefined;
+      pending = null;
       if (document.visibilityState === 'hidden') return;
       timer = setInterval(refresh, INTERVAL_MS);
       refresh();
+    };
+    const onFocus = () => {
+      if (Date.now() - startedAt >= FOCUS_GAP_MS) refresh();
     };
     // 세는 동안 알림을 읽었으면 그 답은 이미 낡았다. 끝난 뒤 다시 센다.
     const onRead = () => {
@@ -53,17 +60,18 @@ export function useUnreadNotificationCount(userId: string | null): number {
 
     follow();
     document.addEventListener('visibilitychange', follow);
-    window.addEventListener('focus', refresh);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('notification-read', onRead);
 
     return () => {
-      active = false;
+      pending = null;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', follow);
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('notification-read', onRead);
     };
   }, [userId]);
 
-  return count;
+  // 다른 사람으로 바뀐 직후에는 이전 사람의 수를 보이지 않는다
+  return counted && counted.userId === userId ? counted.count : 0;
 }

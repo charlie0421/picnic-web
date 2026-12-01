@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,6 +56,7 @@ describe('useUnreadNotificationCount', () => {
   it('asks nothing while the tab is hidden, and once when it is visible again', async () => {
     await open();
     await setVisibility('hidden');
+    expect(vi.getTimerCount()).toBe(0);
     await pass(10 * 60_000);
     expect(mocks.count).toHaveBeenCalledTimes(1);
     mocks.count.mockResolvedValue(9);
@@ -62,6 +64,57 @@ describe('useUnreadNotificationCount', () => {
     expect(mocks.count).toHaveBeenCalledTimes(2);
     await pass(30_000);
     expect(mocks.count).toHaveBeenCalledTimes(3);
+  });
+
+  it('a hidden tab asks nothing on a focus or on a read notification', async () => {
+    await open();
+    await setVisibility('hidden');
+    await act(async () => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new CustomEvent('notification-read')); });
+    await pass(60_000);
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+  });
+
+  it('a count that is repeated because a notification was read waits for a visible tab', async () => {
+    const finish: ((count: number) => void)[] = [];
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
+    await open();
+    await act(async () => { window.dispatchEvent(new CustomEvent('notification-read')); });
+    await setVisibility('hidden');
+    await act(async () => { finish[0](5); });
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    await setVisibility('visible');
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+  });
+
+  it('a count from before the tab was hidden does not replace the one after it', async () => {
+    const finish: ((count: number) => void)[] = [];
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
+    const { result } = await open();
+    await setVisibility('hidden');
+    await pass(1_000);
+    await setVisibility('visible');
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+    await act(async () => { finish[1](7); });
+    await act(async () => { finish[0](70); });
+    expect(result.current).toBe(7);
+  });
+
+  it.each([0, 900])('asks once when the focus follows %i ms after the tab came back', async (delay) => {
+    await open();
+    await setVisibility('hidden');
+    await pass(5_000);
+    await setVisibility('visible');
+    await pass(delay);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs one timer under StrictMode', async () => {
+    renderHook(() => useUnreadNotificationCount('user-1'), { wrapper: StrictMode });
+    await pass(0);
+    const first = mocks.count.mock.calls.length;
+    await pass(30_000);
+    expect(mocks.count.mock.calls.length - first).toBe(1);
   });
 
   it('a tab that opens hidden waits until it is visible', async () => {
@@ -90,6 +143,7 @@ describe('useUnreadNotificationCount', () => {
 
   it('asks on a focus without a change of visibility', async () => {
     await open();
+    await pass(1_000);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(mocks.count).toHaveBeenCalledTimes(2);
   });
@@ -120,9 +174,10 @@ describe('useUnreadNotificationCount', () => {
     const finish: ((count: number) => void)[] = [];
     mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
     const { result } = await open();
+    await pass(5_000);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(mocks.count).toHaveBeenCalledTimes(1);
-    await pass(30_000);
+    await pass(25_000);
     expect(mocks.count).toHaveBeenCalledTimes(2);
     await act(async () => { finish[1](2); });
     await act(async () => { finish[0](50); });
@@ -140,6 +195,16 @@ describe('useUnreadNotificationCount', () => {
     await act(async () => { finish[0](99); });
     expect(result.current).toBe(1);
     expect(mocks.count.mock.calls).toEqual([['user-1'], ['user-2']]);
+  });
+
+  it('never shows the number of the previous user', async () => {
+    const { result, rerender } = await open('user-1');
+    expect(result.current).toBe(3);
+    mocks.count.mockImplementation(() => new Promise<number>(() => {}));
+    rerender({ id: 'user-2' });
+    expect(result.current).toBe(0);
+    await pass(0);
+    expect(result.current).toBe(0);
   });
 
   it('shows 0 after the logout and stops', async () => {
