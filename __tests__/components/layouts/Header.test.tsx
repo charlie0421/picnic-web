@@ -156,14 +156,13 @@ describe('Header', () => {
     expect(screen.queryByText('MYPAGE')).toBeNull();
   });
 
-  it('관리자가 아니면 대시보드 링크를 표시하지 않는다', () => {
-    render(<Header />);
-    expect(screen.queryByRole('link', { name: /KPOP 대시보드/ })).toBeNull();
-    expect(screen.getByText('Beta').nextElementSibling?.tagName).not.toBe('A');
-  });
-
-  it('관리자에게는 단일 포털에서도 Beta 옆에 대시보드 링크를 표시한다', () => {
-    mockUseMenu.mockReturnValue({ isAdmin: true, portalMenuItems: singlePortal, activePortal: null });
+  it.each([
+    ['로그인하지 않은 방문자', false, null],
+    ['회원', false, { id: 'user-1' }],
+    ['관리자', true, { id: 'admin-1' }],
+  ])('%s에게 Beta 옆에 대시보드 링크를 표시한다', (_label, isAdmin, user) => {
+    mocks.auth = { user, userProfile: user, isAuthenticated: !!user };
+    mockUseMenu.mockReturnValue({ isAdmin, portalMenuItems: singlePortal, activePortal: null });
     render(<Header />);
     const link = screen.getByRole('link', { name: /KPOP 대시보드/ });
     expect(link).toHaveAttribute('href', '/ko/charts');
