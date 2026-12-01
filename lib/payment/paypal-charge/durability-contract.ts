@@ -1,11 +1,12 @@
 import 'server-only';
 import type { PayPalEnvironment, PayPalEvidence } from './protocol';
 import type { ChargeLease, IntakeResult } from './repository';
-import type { PayPalBodyStatus } from './transport';
+
+type PayPalBodyStatus = 'PARSED' | 'EMPTY' | 'OVERSIZE' | 'INVALID_UTF8' | 'INVALID_JSON' | 'STREAM_ERROR';
 
 // W1 wire contract for the durable result RPCs S1-S7 (spec 8/10, G5, G8, G9).
 // Parsers accept unknown and return a closed union or throw WireContractError.
-// They never echo input values in an error. Imports from repository/transport are type-only,
+// They never echo input values in an error. Imports from repository are type-only,
 // so this module has no runtime import cycle.
 
 export class WireContractError extends Error {

@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import styles from './WebCardRefundTerms.module.css';
 import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
 
 export function WebCardRefundTerms({ language, heading: Heading = 'h2' }: {
@@ -9,7 +10,7 @@ export function WebCardRefundTerms({ language, heading: Heading = 'h2' }: {
 
   return (
     <section id={WEB_CARD_REFUND_SECTION} aria-labelledby="star-candy-refund-heading"
-      className="scroll-mt-24 space-y-3 text-gray-800">
+      className={`space-y-3 text-gray-800 ${styles.section}`}>
       <Heading id="star-candy-refund-heading" className="text-xl font-semibold text-gray-900">{policy.title}</Heading>
       <p>{policy.eligibility}</p>
       <p>{policy.restriction}</p>

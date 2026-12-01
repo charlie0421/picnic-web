@@ -5,6 +5,7 @@ import { createPortOneTestBindings } from '@/lib/payment/portone-test/repository
 import { readPortOneHostedChannels } from '@/lib/payment/portone-hosted/config';
 import { createHostedContinuation, verifyHostedContinuation } from '@/lib/payment/portone-hosted/continuation';
 import { createHostedEntryGate } from '@/lib/payment/portone-hosted/entry';
+import { createPortOneHostedDependencies } from '@/lib/payment/portone-hosted/runtime';
 import { createHostedAvailability, createPortOneHostedRepository } from '@/lib/payment/portone-hosted/repository';
 
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -261,4 +262,17 @@ describe('hosted continuation', () => {
       expect(verifyHostedContinuation(SECRET, bad, bind, NOW)).toBe(false);
     }
   });
+});
+
+it('keeps LIVE closed at the deployed entry even if configured in the downstream environment', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  try {
+    const deps = createPortOneHostedDependencies({ NEXT_PUBLIC_SUPABASE_URL: 'https://db.example.invalid',
+      SUPABASE_SERVICE_ROLE_KEY: 'fixture-key', PORTONE_HOSTED_DOWNSTREAM_ENVIRONMENTS: 'TEST,LIVE' });
+    expect(await deps.availability?.isOpen('LIVE')).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

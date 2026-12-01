@@ -24,9 +24,9 @@ import {
 import { usePaymentPolling } from './usePaymentPolling';
 import { usePaymentHandlers } from './usePaymentHandlers';
 import { PortOneHostedCheckout } from './PortOneHostedCheckout';
+import styles from './PortOneHostedCheckout.module.css';
 import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
-import { PORTONE_HOSTED_CHECKOUT_ENABLED, PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED,
-  resolvePaymentMethod } from '@/lib/payment/availability';
+import { PORTONE_HOSTED_CHECKOUT_ENABLED, resolvePaymentMethod } from '@/lib/payment/availability';
 import { isServerOrderUuid } from '@/lib/payment/server-order';
 import { clearHostedResume, hostedResumeStorage, peekHostedResume, saveHostedResume } from '@/lib/payment/portone-hosted-resume';
 
@@ -44,7 +44,7 @@ export function StarCandyProductsPresenter({
   const { t, currentLanguage } = useLanguageStore();
   const { user, userProfile, loadUserProfile, isInitialized } = useAuth();
   const isAdmin = isAdminProfile(userProfile);
-  const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && (isAdmin || PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED);
+  const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && isAdmin;
   const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
   const selectedPaymentMethod = hostedCheckoutAllowed ? selectedMethod : 'paypal';
@@ -94,12 +94,7 @@ export function StarCandyProductsPresenter({
     ensureActiveMembership,
   });
 
-  // The admin gate stays for PayPal and the admin drills. Regular customers (and signed-out visitors, who then see
-  // the login prompt) reach only the hosted PortOne path, and only under the explicit customer opt-in.
-  // Eligibility, environment and recovery remain server and DB decisions.
   const isPortOneSelected = resolvePaymentMethod(selectedPaymentMethod) === 'portone';
-  const customerPortOne = PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED && isPortOneSelected;
-  const purchaseEnabled = isAdmin || customerPortOne;
 
   // The static PortOne return page sends only the order id back. Status is always re-read from the server.
   // The id is kept as a bounded nonsecret handle so a login on return (which keeps only the pathname) can resume it.
@@ -202,7 +197,7 @@ export function StarCandyProductsPresenter({
       </div>
 
       <div className='text-center mb-8'>
-        <h1 ref={pageHeading} tabIndex={-1} className='text-3xl font-bold mb-2 text-gray-900 scroll-mt-24 focus:outline-none'>
+        <h1 ref={pageHeading} tabIndex={-1} className={`text-3xl font-bold mb-2 text-gray-900 focus:outline-none ${styles.sectionHeading}`}>
           {t('star_candy_recharge_title')}
         </h1>
         <p className='text-gray-600'>{t('star_candy_recharge_description')}</p>
@@ -221,7 +216,7 @@ export function StarCandyProductsPresenter({
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
           const isProcessing = processingProductId === product.id;
-          const purchaseDisabled = isProcessing || !purchaseEnabled || showHostedCheckout;
+          const purchaseDisabled = isProcessing || !isAdmin || showHostedCheckout;
 
           return (
             <motion.div

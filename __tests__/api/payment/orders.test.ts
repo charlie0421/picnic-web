@@ -27,7 +27,6 @@ vi.mock('@/lib/supabase/server', () => ({
 }));
 vi.mock('@/lib/payment/availability', () => ({
   get PORTONE_HOSTED_CHECKOUT_ENABLED() { return mocks.hosted; },
-  PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED: false,
 }));
 vi.mock('@/utils/log-safe-error', () => ({ logSafeError: mocks.logs, logSafeWarn: mocks.warns }));
 import { POST } from '@/app/api/payment/orders/route';

@@ -1,5 +1,6 @@
 import { withSafeErrors } from '@/utils/with-safe-errors';
 import { handlePortOneHostedWebhook } from '@/lib/payment/portone-hosted/webhook';
+import { record } from '@/lib/payment/portone-test/protocol';
 import { NextRequest, NextResponse } from 'next/server';
 import { logSafeError } from '@/utils/log-safe-error';
 import { getStarCandyBonusExpiryISO } from '@/utils/star-candy-bonus';
@@ -81,6 +82,13 @@ export const POST = withSafeErrors('payment.portone.webhook.post.unhandled', asy
       );
     }
 
+    // Leave unmatched hosted deliveries retryable, including cancellation.
+    const envelope = record(verification.webhook);
+    const eventPaymentIds = [record(envelope?.data)?.paymentId, envelope?.payment_id];
+    if (eventPaymentIds.some(id => typeof id === 'string' && id.startsWith('web_'))) {
+      return NextResponse.json({ error: 'WEB_PAYMENT_ORDER_UNAVAILABLE' }, { status: 503 });
+    }
+
     // 결제 완료 이벤트만 처리한다. 나머지는 할 일이 없으므로 200 으로 재시도를 멈춘다.
     const selected = selectPaidPaymentId(verification.webhook);
     if (selected.ignored) {
@@ -97,11 +105,6 @@ export const POST = withSafeErrors('payment.portone.webhook.post.unhandled', asy
     }
 
     // Supabase Service Role Client 생성
-    // A hosted order must never be credited through the legacy capture RPC.
-    if (paymentId.startsWith('web_')) {
-      return NextResponse.json({ error: 'WEB_PAYMENT_ORDER_UNAVAILABLE' }, { status: 503 });
-    }
-
     // NOTE: service_role is required because process_portone_capture has
     // EXECUTE granted to service_role only (see migration 20260424000003).
     let supabase;
