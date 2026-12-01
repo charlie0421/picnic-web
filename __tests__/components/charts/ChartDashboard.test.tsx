@@ -254,6 +254,7 @@ describe('public chart experience', () => {
       await waitFor(() => expect(live).toHaveTextContent(copy.nearbyLoading));
       await waitFor(() => expect(live).toHaveTextContent(`${copy.nearby}: ${copy.allCountries} · ${copy.days.replace('{days}', '30')} · ${copy.artist}`));
       expect(live).not.toHaveTextContent(copy.nearbyLoading);
+      expect(live).not.toHaveTextContent(copy.nearbyNone);
     });
     it('searches again for a view that it left, and shows no shortcut from before', async () => {
       const open = new Set(['ALL 30 artist direct all voters', 'KR 7 artist direct all voters']);
@@ -270,6 +271,25 @@ describe('public chart experience', () => {
       hold = true;
       choose(copy.country, 'ALL');
       await screen.findByText(copy.noDataTitle);
+      expect(screen.queryByRole('region', { name: copy.nearby })).toBeNull();
+    });
+    it('lets no late answer change what it has seen since', async () => {
+      // 90 days opens late for the search of 7 days. Meanwhile the visitor sees that 90 days has no numbers.
+      let late: (value: Response) => void = () => {};
+      let held = false;
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+        if (label(url) === 'ALL 90 artist direct all voters' && !held) { held = true; return new Promise<Response>(resolve => { late = resolve; }); }
+        return Response.json(answer(url, { status: 'suppressed' }));
+      }));
+      render(<ChartDashboard locale="en" copy={copy} />);
+      await screen.findByText(copy.nearbyLoading);
+      await waitFor(() => expect(held).toBe(true));
+      choose(copy.period, '90');
+      await screen.findByText(copy.nearbyNone);
+      late(Response.json(answer('/api/kpop-chart?country=ALL&days=90&entity=artist&group_mode=direct&group_gender=all&metric=voters')));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      choose(copy.period, '7');
+      await screen.findByText(copy.nearbyNone);
       expect(screen.queryByRole('region', { name: copy.nearby })).toBeNull();
     });
     it('does not offer a view that it has just seen without numbers', async () => {
@@ -307,6 +327,7 @@ describe('public chart experience', () => {
       await screen.findByText(copy.noDataTitle);
       await waitFor(() => expect(screen.queryByText(copy.nearbyLoading)).toBeNull());
       expect(screen.queryByRole('region', { name: copy.nearby })).toBeNull();
+      expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(copy.nearbyNone);
       expect(fetcher.mock.calls.length).toBeLessThanOrEqual(9);
     });
     it('passes over a close view that fails to load', async () => {

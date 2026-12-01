@@ -32,6 +32,7 @@ export function useNearbyCharts(filters: ChartFilters | null, syntheticPreview: 
       if (seen && Date.now() - seen.at < REMEMBER_MS) return seen.ranked;
       try {
         const snapshot = await loadChart(view, syntheticPreview, controller.signal);
+        if (!active || controller.signal.aborted) return false;
         const result = snapshot.status === 'ready' && snapshot.rankings.length > 0 && chartFreshness(snapshot, Date.now()) !== 'expired';
         known.current.set(id, { at: Date.now(), ranked: result });
         return result;

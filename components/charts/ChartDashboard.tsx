@@ -127,6 +127,7 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
           {state === 'error' && <div className={styles.warning}><Info size={18} aria-hidden="true" /><span>{c.error}</span><button type="button" onClick={() => setRetry(v => v + 1)}>{c.retry}</button></div>}
           {noNumbers && <div className={styles.notice}><LockKeyhole size={17} aria-hidden="true" /><strong>{c.noDataTitle}</strong><span>{snapshot?.status === 'empty' ? c.noDataPending.replace('{time}', publicationTime(locale, clock ?? Date.now())) : c.noDataReason}</span></div>}
           {noNumbers && nearby.searching && <span className={styles.loading}><RefreshCw size={16} aria-hidden="true" />{c.nearbyLoading}</span>}
+          {noNumbers && !nearby.searching && !nearby.found.length && <span className={styles.nearbyNone}>{c.nearbyNone}</span>}
           {nearby.found.length > 0 && <span className={styles.srOnly}>{`${c.nearby}: ${nearby.found.map(nearbyLabel).join(', ')}`}</span>}
           {stale && <div className={styles.warning}><Info size={17} aria-hidden="true" />{c.stale}<button type="button" onClick={() => setRetry(v => v + 1)}>{c.retry}</button></div>}
         </div>
