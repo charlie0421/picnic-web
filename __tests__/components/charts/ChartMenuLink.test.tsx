@@ -47,6 +47,14 @@ describe('ChartMenuLink in the shared header', () => {
     expect(written.filter(name => !pinned.has(name))).toEqual([]);
   });
 
+  // chart.picnic.fan belongs to another Vercel project. A link to it ends on that project's 404.
+  it('stays on the host the visitor is on', async () => {
+    vi.stubGlobal('location', { ...window.location, hostname: 'www.picnic.fan' });
+    const { findByRole } = render(<ChartMenuLink />);
+    expect((await findByRole('link')).getAttribute('href')).toBe('/ko/charts');
+    vi.unstubAllGlobals();
+  });
+
   // The vote-list contract closes the replay when an inline style has a property or a
   // value that it does not accept. Then the diagnostic sends no segment.
   it('uses only the inline styles that the vote-list contract accepts', () => {

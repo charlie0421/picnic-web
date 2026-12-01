@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import fs from 'node:fs';
@@ -6,6 +6,9 @@ import path from 'node:path';
 import { SUPPORTED_LANGUAGES } from '@/config/settings';
 import { businessCopyKeys, type BusinessCopy } from '@/lib/charts/business-copy';
 
+// The addresses are read when the modules load. Another value in the shell must not decide the result.
+vi.hoisted(() => { vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://www.picnic.fan'); });
+afterAll(() => { vi.unstubAllEnvs(); });
 vi.mock('@/app/shell', () => ({ inter: { className: 'font-inter' } }));
 vi.mock('next/navigation', () => ({ notFound: () => { throw new Error('not-found'); } }));
 vi.mock('@/lib/i18n/server', () => ({
@@ -34,8 +37,8 @@ describe('localized first-party business route', () => {
 
   it('generates canonical and alternate URLs for the actual business route', async () => {
     const metadata = await generateMetadata({ params: Promise.resolve({ lang: 'ko' }) });
-    expect(metadata.alternates?.canonical).toBe('https://chart.picnic.fan/ko/charts/business');
-    expect(metadata.alternates?.languages?.['zh-TW']).toBe('https://chart.picnic.fan/zh-tw/charts/business');
+    expect(metadata.alternates?.canonical).toBe('https://www.picnic.fan/ko/charts/business');
+    expect(metadata.alternates?.languages?.['zh-TW']).toBe('https://www.picnic.fan/zh-tw/charts/business');
   });
 
   it('provides its own localized document without the tracked application shell', async () => {

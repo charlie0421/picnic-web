@@ -122,13 +122,13 @@ describe('public chart boundary', () => {
     expect(() => parseChartSnapshot({ ...input, series: [{ ...series[0], days: null }] }, daily)).toThrow();
     expect(() => parseChartSnapshot({ ...input, series_granularity: null }, daily)).toThrow();
   });
-  it('routes only the exact chart host and preserves local/preview navigation', () => {
+  it('routes only the exact chart host, and links stay on the host the visitor is on', () => {
     expect(chartHostPath('chart.picnic.fan', '/ko', 'en')).toBe('/ko/charts');
     expect(chartHostPath('chart.picnic.fan', '/', 'ja')).toBe('/ja/charts');
     expect(chartHostPath('chart.picnic.fan.evil.test', '/', 'ko')).toBeNull();
     expect(chartHostPath('chart.picnic.fan', '/en/vote', 'en')).toBeNull();
-    expect(chartHref('ko', 'localhost')).toBe('/ko/charts');
-    expect(chartHref('zh-tw', 'preview.vercel.app')).toBe('/zh-tw/charts');
-    expect(chartHref('ja', 'picnic.fan')).toBe('https://chart.picnic.fan/ja/charts');
+    expect(chartHref('ko')).toBe('/ko/charts');
+    expect(chartHref('zh-tw')).toBe('/zh-tw/charts');
+    expect(chartHref('xx')).toBe('/en/charts');
   });
 });
