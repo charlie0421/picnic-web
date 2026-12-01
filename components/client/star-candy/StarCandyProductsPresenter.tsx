@@ -114,11 +114,13 @@ export function StarCandyProductsPresenter({
   // The static PortOne return page sends only the order id back. Status is always re-read from the server.
   // The id is kept as a bounded nonsecret handle so a login on return (which keeps only the pathname) can resume it.
   const [portOneResumeOrderId, setPortOneResumeOrderId] = useState<string | null>(null);
+  const showHostedCheckout = Boolean(user && PORTONE_HOSTED_CHECKOUT_ENABLED && (portOneHostedProductId || portOneResumeOrderId));
+  const pageHeading = useRef<HTMLHeadingElement>(null);
   // The validated order of this page's own callback. It is set synchronously by the URL effect, which runs before the
   // resume effect in the same commit, so a current callback always wins over any older stored handle. Refs survive
   // StrictMode's effect replay; a real remount reads the order again from the carried URL or storage.
   const currentReturn = useRef<string | null>(null);
-  // The order already handed to the dialog in this mount. Separate from the source: dismissal, rerenders, auth changes
+  // The order already handed to checkout in this mount. Separate from the source: dismissal, rerenders, auth changes
   // and StrictMode replay never hand it over again, and never fall back to a stored handle.
   const processedReturn = useRef<string | null>(null);
   const [returnSeen, setReturnSeen] = useState(0);
@@ -210,18 +212,30 @@ export function StarCandyProductsPresenter({
       </div>
 
       <div className='text-center mb-8'>
-        <h1 className='text-3xl font-bold mb-2 text-gray-900'>
+        <h1 ref={pageHeading} tabIndex={-1} className='text-3xl font-bold mb-2 text-gray-900 scroll-mt-24 focus:outline-none'>
           {t('star_candy_recharge_title')}
         </h1>
         <p className='text-gray-600'>{t('star_candy_recharge_description')}</p>
       </div>
 
-      <PaymentMethodSelector
-        onMethodChange={handlePaymentMethodChange}
-        className="mb-8"
-      />
+      {user && showHostedCheckout && (
+        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
+          resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
+          productPreview={hostedProductPreview}
+          onClose={() => {
+            closePortOneHostedCheckout();
+            setPortOneResumeOrderId(null);
+            requestAnimationFrame(() => pageHeading.current?.focus());
+          }} />
+      )}
+      <div hidden={showHostedCheckout}>
+        <PaymentMethodSelector
+          onMethodChange={handlePaymentMethodChange}
+          className="mb-8"
+        />
+      </div>
 
-      <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'>
+      <div hidden={showHostedCheckout} className={showHostedCheckout ? 'hidden' : 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'}>
         {getSortedProducts(products).map((product, index) => {
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
@@ -383,12 +397,6 @@ export function StarCandyProductsPresenter({
 
       {portOneTestAvailable && portOneSelection?.actor === user.id &&
         <PortOneTestCheckout key={user.id} userId={user.id} productId={portOneSelection.product} onClose={() => setPortOneSelection(null)} />}
-      {user && PORTONE_HOSTED_CHECKOUT_ENABLED && (portOneHostedProductId || portOneResumeOrderId) && (
-        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
-          resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
-          productPreview={hostedProductPreview}
-          onClose={() => { closePortOneHostedCheckout(); setPortOneResumeOrderId(null); }} />
-      )}
       {user && isAdmin && payPalProductId && (
         <PayPalCheckout key={user.id} userId={user.id} productId={payPalProductId}
           language={currentLanguage} t={t} onClose={closePayPalCheckout} />

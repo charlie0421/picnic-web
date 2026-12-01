@@ -1,8 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useSWRConfig } from 'swr';
-import { Dialog } from '@/components/ui/Dialog';
 import { WALLET_SUMMARY_KEY } from '@/hooks/useWalletSummary';
 import { portOneService } from '@/lib/payment/portone';
 import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUnavailable, lookupHosted, readHostedCheckout,
@@ -50,13 +49,16 @@ function mobileBrowser() {
 
 /**
  * One PortOne choice: the merchant PG window shows the methods its channel offers. PICNIC adds no method picker.
- * The server binds order, environment, channel and price; this dialog never sees credentials or decides payment results.
+ * The server binds order, environment, channel and price.
  */
 export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLaunch, language, t, onClose, productName, productPreview }: Props) {
   const { mutate } = useSWRConfig();
   const storageKey = 'picnic.portone-hosted.v1:' + userId;
   const policy = process.env.NEXT_PUBLIC_WEB_PORTONE_POLICY_VERSION;
   const ko = language === 'ko';
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusedControl = useRef<HTMLElement | null>(null);
   const [restored] = useState(() => {
     try { return { attempt: restoreHostedAttempt(sessionStorage, storageKey), failed: false }; }
     // A return is resumed from the server by order id, so unreadable tab storage is not an error there.
@@ -94,7 +96,19 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   const summary = quote ? (sameProduct ? quote : null) : canStart ? productPreview : null;
   const status = granted ? t('payment_success') : pending ? t('label_payment_pending') : outcome && statusLabel(outcome, ko);
 
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    heading.current?.focus();
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    // Keep keyboard focus in the checkout when the current step removes its focused control.
+    // Leave focus alone when the customer or the PG window has already moved it elsewhere.
+    if (focusedControl.current && !focusedControl.current.isConnected && document.activeElement === document.body) {
+      heading.current?.focus({ preventScroll: true });
+    }
+  });
 
   function save(next: HostedAttempt) { saveHostedAttempt(sessionStorage, storageKey, next); setAttempt(next); }
   // Clears only this order's saved attempt. Storage failures are ignored: the server status stays authoritative.
@@ -246,9 +260,18 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   }
 
   return (
-    <Dialog isOpen onClose={() => { if (!inFlight.current) onClose(); }} title={ko ? '별사탕 결제' : 'Star candy checkout'}
-      size="md" contentClassName="overflow-y-auto">
-      <Dialog.Content className="space-y-4" aria-busy={busy}>
+    <section aria-labelledby={headingId} onFocus={event => { focusedControl.current = event.target; }}
+      className="mx-auto w-full max-w-xl space-y-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id={headingId} ref={heading} tabIndex={-1} className="scroll-mt-24 text-xl font-bold text-gray-900 focus:outline-none">
+          {ko ? '별사탕 결제' : 'Star candy checkout'}
+        </h2>
+        <button type="button" disabled={busy} onClick={() => { if (!inFlight.current) onClose(); }}
+          className="min-h-11 rounded-lg px-3 text-sm font-medium text-gray-700 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-violet-600 disabled:opacity-50">
+          {ko ? '상품 목록으로' : 'Back to products'}
+        </button>
+      </div>
+      <div className="space-y-4" aria-busy={busy}>
         {summary && (
           <dl aria-live="polite" aria-atomic="true" className="space-y-3 rounded-2xl border border-violet-100 bg-violet-50/70 p-4 sm:p-5">
             <div>
@@ -263,11 +286,11 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
             </div>
           </dl>
         )}
-        {status && (
-          <p role="status" className={`rounded-xl border px-4 py-3 text-sm font-medium leading-6 ${granted
+        <p role="status" className={status
+          ? `rounded-xl border px-4 py-3 text-sm font-medium leading-6 ${granted
             ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-            : 'border-gray-200 bg-gray-50 text-gray-800'}`}>{status}</p>
-        )}
+            : 'border-gray-200 bg-gray-50 text-gray-800'}`
+          : 'sr-only'}>{status}</p>
         {quote && !sameProduct && !status && (
           <p className="text-sm leading-6 text-gray-700">
             {ko ? '앞서 시작한 주문의 결제 상태를 확인해 주세요.' : 'Check the payment status of the order you started earlier.'}
@@ -322,13 +345,13 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
         )}
         {(unavailable || outcome === 'UNAVAILABLE' || (canStart && !productPreview)) && (
           <p role="alert" className="text-sm text-red-700">{ko
-            ? '지금은 이 결제 수단을 사용할 수 없습니다. 잠시 후 다시 시도하거나 다른 결제 수단을 선택해 주세요.'
-            : 'This payment option is not available right now. Try again later or choose another payment method.'}</p>
+            ? '지금은 이 결제 수단을 사용할 수 없습니다. 잠시 후 다시 시도하거나 상품 목록으로 돌아가 다른 수단을 선택해 주세요.'
+            : 'This payment option is not available right now. Try again later or go back to the products to choose another method.'}</p>
         )}
         {(failed || !policy) && (
           <p role="alert" className="text-sm text-red-700">{t('payment_error_occurred')}</p>
         )}
-      </Dialog.Content>
-    </Dialog>
+      </div>
+    </section>
   );
 }
