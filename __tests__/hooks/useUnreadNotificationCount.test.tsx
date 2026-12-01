@@ -1,0 +1,163 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ count: vi.fn() }));
+vi.mock('@/lib/data-fetching/client/notification-service', () => ({ NotificationInboxService: { getUnreadCount: mocks.count } }));
+
+import { useUnreadNotificationCount } from '@/hooks/useUnreadNotificationCount';
+
+let visibility: DocumentVisibilityState = 'visible';
+const setVisibility = (next: DocumentVisibilityState) => act(async () => { visibility = next; document.dispatchEvent(new Event('visibilitychange')); });
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const open = async (userId: string | null = 'user-1') => {
+  const view = renderHook(({ id }: { id: string | null }) => useUnreadNotificationCount(id), { initialProps: { id: userId } });
+  await pass(0);
+  return view;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  visibility = 'visible';
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+  mocks.count.mockReset().mockResolvedValue(3);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('useUnreadNotificationCount', () => {
+  it('asks once at the start and then every 30 seconds, for the given user', async () => {
+    const { result } = await open();
+    expect(result.current).toBe(3);
+    expect(mocks.count.mock.calls).toEqual([['user-1']]);
+    mocks.count.mockResolvedValue(4);
+    await pass(29_999);
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    await pass(1);
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe(4);
+  });
+
+  it('asks nothing without a user', async () => {
+    const { result } = await open(null);
+    await pass(120_000);
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('notification-read'));
+    await setVisibility('hidden');
+    await setVisibility('visible');
+    expect(mocks.count).not.toHaveBeenCalled();
+    expect(result.current).toBe(0);
+  });
+
+  it('asks nothing while the tab is hidden, and once when it is visible again', async () => {
+    await open();
+    await setVisibility('hidden');
+    await pass(10 * 60_000);
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    mocks.count.mockResolvedValue(9);
+    await setVisibility('visible');
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+    await pass(30_000);
+    expect(mocks.count).toHaveBeenCalledTimes(3);
+  });
+
+  it('a tab that opens hidden waits until it is visible', async () => {
+    visibility = 'hidden';
+    const { result } = await open();
+    await pass(60_000);
+    expect(mocks.count).not.toHaveBeenCalled();
+    await setVisibility('visible');
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    expect(result.current).toBe(3);
+  });
+
+  it('asks once when the tab comes back with a focus event', async () => {
+    let finish: (count: number) => void = () => {};
+    await open();
+    await setVisibility('hidden');
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish = resolve; }));
+    await act(async () => {
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await act(async () => { finish(1); });
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks on a focus without a change of visibility', async () => {
+    await open();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts again when a notification is read during a count', async () => {
+    const finish: ((count: number) => void)[] = [];
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
+    const { result } = await open();
+    await act(async () => { window.dispatchEvent(new CustomEvent('notification-read')); });
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    await act(async () => { finish[0](5); });
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+    await act(async () => { finish[1](4); });
+    expect(result.current).toBe(4);
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed count keeps the next ones going', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.count.mockRejectedValueOnce(new Error('offline'));
+    const { result } = await open();
+    expect(result.current).toBe(0);
+    await pass(30_000);
+    expect(result.current).toBe(3);
+  });
+
+  it('a count that never answers does not stop the next ones, and its late answer is dropped', async () => {
+    const finish: ((count: number) => void)[] = [];
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
+    const { result } = await open();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    await pass(30_000);
+    expect(mocks.count).toHaveBeenCalledTimes(2);
+    await act(async () => { finish[1](2); });
+    await act(async () => { finish[0](50); });
+    expect(result.current).toBe(2);
+    await pass(30_000);
+    expect(mocks.count).toHaveBeenCalledTimes(3);
+  });
+
+  it('a late answer for the previous user is dropped', async () => {
+    const finish: ((count: number) => void)[] = [];
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
+    const { result, rerender } = await open('user-1');
+    rerender({ id: 'user-2' });
+    await act(async () => { finish[1](1); });
+    await act(async () => { finish[0](99); });
+    expect(result.current).toBe(1);
+    expect(mocks.count.mock.calls).toEqual([['user-1'], ['user-2']]);
+  });
+
+  it('shows 0 after the logout and stops', async () => {
+    const { result, rerender } = await open('user-1');
+    expect(result.current).toBe(3);
+    rerender({ id: null });
+    await pass(60_000);
+    expect(result.current).toBe(0);
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after the header is gone', async () => {
+    const { unmount } = await open();
+    unmount();
+    await pass(120_000);
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('notification-read'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+  });
+});

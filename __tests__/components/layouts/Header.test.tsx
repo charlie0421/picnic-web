@@ -11,6 +11,9 @@ const multiplePortals = [
 ];
 
 const mockUseMenu = vi.fn();
+const mocks = vi.hoisted(() => ({ auth: { user: null as { id: string } | null, isAuthenticated: false }, unread: vi.fn((_userId: string | null) => 0) }));
+
+vi.mock('@/hooks/useUnreadNotificationCount', () => ({ useUnreadNotificationCount: mocks.unread }));
 
 vi.mock('@/hooks/useMenu', () => ({
   useMenu: () => mockUseMenu(),
@@ -18,8 +21,7 @@ vi.mock('@/hooks/useMenu', () => ({
 
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({
-    user: null,
-    isAuthenticated: false,
+    ...mocks.auth,
     isLoading: false,
     userProfile: null,
     loadUserProfile: vi.fn(),
@@ -79,18 +81,35 @@ vi.mock('@/components/client/NavigationLink', () => ({
   ),
 }));
 
-vi.mock('@/lib/data-fetching/client/notification-service', () => ({
-  NotificationInboxService: {
-    getUnreadCount: vi.fn(async () => 0),
-  },
-}));
-
 import Header from '@/components/layouts/Header';
 
 describe('Header', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth = { user: null, isAuthenticated: false };
+    mocks.unread.mockReturnValue(0);
     mockUseMenu.mockReturnValue({ isAdmin: false, portalMenuItems: singlePortal, activePortal: null });
+  });
+
+  it.each([
+    ['a logged-in administrator', true, true, 'admin-1', 'admin-1'],
+    ['a member', false, true, 'user-1', null],
+    ['an administrator who is not logged in', true, false, 'admin-1', null],
+    ['an administrator whose account is not known yet', true, true, null, null],
+  ])('counts unread notifications for %s only as it should', (_label, isAdmin, isAuthenticated, id, asked) => {
+    mocks.auth = { user: id ? { id } : null, isAuthenticated };
+    mockUseMenu.mockReturnValue({ isAdmin, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    expect(mocks.unread.mock.calls.every(([userId]) => userId === asked)).toBe(true);
+    expect(mocks.unread).toHaveBeenCalled();
+  });
+
+  it('shows the number of unread notifications', () => {
+    mocks.auth = { user: { id: 'admin-1' }, isAuthenticated: true };
+    mocks.unread.mockReturnValue(120);
+    mockUseMenu.mockReturnValue({ isAdmin: true, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    expect(screen.getAllByText('99+').length).toBeGreaterThan(0);
   });
 
   it('renders without crashing', () => {

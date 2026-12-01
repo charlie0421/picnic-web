@@ -8,11 +8,11 @@ import { useLocaleRouter } from '@/hooks/useLocaleRouter';
 import { useAuth } from '@/hooks/useAuth';
 import { useGlobalLoading } from '@/contexts/GlobalLoadingContext';
 import { useTranslations } from '@/hooks/useTranslations';
+import { useUnreadNotificationCount } from '@/hooks/useUnreadNotificationCount';
 import NavigationLink from '@/components/client/NavigationLink';
 import { DefaultAvatar, ProfileImageContainer } from '@/components/ui/ProfileImageContainer';
 import LanguageSelector from './LanguageSelector';
 import { Menu, Settings, Vote, Star, ChevronRight, Bell } from 'lucide-react';
-import { NotificationInboxService } from '@/lib/data-fetching/client/notification-service';
 import ChartMenuLink from '@/components/charts/ChartMenuLink';
 
 const Header: React.FC = () => {
@@ -27,7 +27,8 @@ const Header: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  // 관리자만 센다
+  const unreadNotificationCount = useUnreadNotificationCount(isAdmin && isAuthenticated ? user?.id ?? null : null);
   const [hasHydrated, setHasHydrated] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
@@ -71,44 +72,6 @@ const Header: React.FC = () => {
       try { loadUserProfile(user.id); } catch {}
     }
   }, [isAuthenticated, user?.id, !!userProfile, loadUserProfile]);
-
-  // 읽지 않은 알림 개수 조회 및 주기적 갱신 (관리자만)
-  useEffect(() => {
-    if (!isAdmin || !isAuthenticated) {
-      setUnreadNotificationCount(0);
-      return;
-    }
-
-    const fetchUnreadCount = async () => {
-      try {
-        const count = await NotificationInboxService.getUnreadCount();
-        setUnreadNotificationCount(count);
-      } catch (error) {
-        console.error('읽지 않은 알림 개수 조회 실패:', error);
-      }
-    };
-
-    // 초기 로드
-    fetchUnreadCount();
-
-    // 30초마다 갱신
-    const interval = setInterval(fetchUnreadCount, 30000);
-
-    // 알림 읽음 처리 이벤트 리스너
-    const handleNotificationRead = () => {
-      fetchUnreadCount();
-    };
-
-    window.addEventListener('notification-read', handleNotificationRead);
-    // 페이지 포커스 시 갱신
-    window.addEventListener('focus', fetchUnreadCount);
-
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('notification-read', handleNotificationRead);
-      window.removeEventListener('focus', fetchUnreadCount);
-    };
-  }, [isAdmin, isAuthenticated]);
 
   const handleMobileMenuClick = () => {
     if (!isMobileMenuOpen && globalLoading) forceStopLoading();
