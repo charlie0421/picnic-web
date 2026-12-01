@@ -1,4 +1,5 @@
 import { withSafeErrors } from '@/utils/with-safe-errors';
+import { handlePortOneHostedWebhook } from '@/lib/payment/portone-hosted/webhook';
 import { NextRequest, NextResponse } from 'next/server';
 import { logSafeError } from '@/utils/log-safe-error';
 import { getStarCandyBonusExpiryISO } from '@/utils/star-candy-bonus';
@@ -66,6 +67,8 @@ export const POST = withSafeErrors('payment.portone.webhook.post.unhandled', asy
   try {
     // 서명은 받은 원문 그대로 검증한다. 파싱 후 다시 직렬화하면 서명이 맞지 않는다(#77).
     const rawBody = await request.text();
+    const hosted = await handlePortOneHostedWebhook(rawBody, request.headers);
+    if (hosted) return hosted;
     const verification = await verifyPortOneWebhook(rawBody, request.headers);
     if (!verification.ok) {
       if (verification.reason === 'secret_missing') {
@@ -94,6 +97,11 @@ export const POST = withSafeErrors('payment.portone.webhook.post.unhandled', asy
     }
 
     // Supabase Service Role Client 생성
+    // A hosted order must never be credited through the legacy capture RPC.
+    if (paymentId.startsWith('web_')) {
+      return NextResponse.json({ error: 'WEB_PAYMENT_ORDER_UNAVAILABLE' }, { status: 503 });
+    }
+
     // NOTE: service_role is required because process_portone_capture has
     // EXECUTE granted to service_role only (see migration 20260424000003).
     let supabase;

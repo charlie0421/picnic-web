@@ -4,16 +4,17 @@ import React, { useEffect, useState } from 'react';
 import { useLanguageStore } from '@/stores/languageStore';
 import { detectUserLocation, getPaymentMethodByLocation, clearLocationCache } from '@/utils/ip-detection';
 import { motion } from 'framer-motion';
-import { PORTONE_WEB_PAYMENT_ENABLED } from '@/lib/payment/availability';
+import { PORTONE_SELECTABLE } from '@/lib/payment/availability';
 
 export type PaymentMethod = 'portone' | 'paypal';
 
 interface PaymentMethodSelectorProps {
   onMethodChange: (method: PaymentMethod) => void;
   className?: string;
+  portOneAllowed?: boolean;
 }
 
-export function PaymentMethodSelector({ onMethodChange, className = '' }: PaymentMethodSelectorProps) {
+export function PaymentMethodSelector({ onMethodChange, className = '', portOneAllowed = PORTONE_SELECTABLE }: PaymentMethodSelectorProps) {
   const { t, currentLanguage } = useLanguageStore();
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('paypal');
   const [isLoading, setIsLoading] = useState(true);
@@ -21,6 +22,7 @@ export function PaymentMethodSelector({ onMethodChange, className = '' }: Paymen
   const [isManuallySelected, setIsManuallySelected] = useState(false);
 
   useEffect(() => {
+    let active = true;
     // Detect user location on component mount
     const detectLocation = async () => {
       setIsLoading(true);
@@ -28,24 +30,27 @@ export function PaymentMethodSelector({ onMethodChange, className = '' }: Paymen
       try {
         const location = await detectUserLocation();
         
+        if (!active) return;
         if (!isManuallySelected) {
-          const method = getPaymentMethodByLocation(location);
+          const method = portOneAllowed ? getPaymentMethodByLocation(location) : 'paypal';
           setSelectedMethod(method);
           setDetectedCountry(location.country);
           onMethodChange(method);
         }
       } catch (error) {
+        if (!active) return;
         console.error('Error detecting location:', error);
         // This should rarely happen since detectUserLocation now always returns a result
         setSelectedMethod('paypal');
         onMethodChange('paypal');
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     };
 
     detectLocation();
-  }, [onMethodChange, isManuallySelected]);
+    return () => { active = false; };
+  }, [onMethodChange, isManuallySelected, portOneAllowed]);
 
   const handleMethodChange = (method: PaymentMethod) => {
     setSelectedMethod(method);
@@ -66,11 +71,11 @@ export function PaymentMethodSelector({ onMethodChange, className = '' }: Paymen
       name: 'PayPal',
       description: t('payment_method_paypal_desc'),
       icon: '🌍',
-      recommended: !PORTONE_WEB_PAYMENT_ENABLED || detectedCountry !== 'South Korea',
+      recommended: !portOneAllowed || detectedCountry !== 'South Korea',
     },
   ];
   const paymentMethods = allPaymentMethods.filter(
-    (method) => PORTONE_WEB_PAYMENT_ENABLED || method.id !== 'portone',
+    (method) => portOneAllowed || method.id !== 'portone',
   );
 
   if (isLoading) {
@@ -103,6 +108,8 @@ export function PaymentMethodSelector({ onMethodChange, className = '' }: Paymen
     );
   }
 
+  const visibleSelection = portOneAllowed ? selectedMethod : 'paypal';
+
   return (
     <div className={`space-y-4 ${className}`}>
       <div className="text-center">
@@ -121,7 +128,7 @@ export function PaymentMethodSelector({ onMethodChange, className = '' }: Paymen
             onClick={() => handleMethodChange(method.id)}
             className={`
               relative p-4 rounded-lg border-2 transition-all
-              ${selectedMethod === method.id 
+              ${visibleSelection === method.id
                 ? 'border-primary bg-primary/5' 
                 : 'border-gray-200 hover:border-gray-300'
               }
@@ -143,7 +150,7 @@ export function PaymentMethodSelector({ onMethodChange, className = '' }: Paymen
               </div>
             </div>
 
-            {selectedMethod === method.id && (
+            {visibleSelection === method.id && (
               <motion.div
                 className="absolute inset-0 border-2 border-primary rounded-lg pointer-events-none"
                 initial={{ opacity: 0 }}
