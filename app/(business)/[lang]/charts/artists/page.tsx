@@ -2,6 +2,8 @@ import { isChartPreviewEnabled } from '@/lib/charts/fandom-preview';
 import { Suspense } from 'react';
 import { getTranslations } from '@/lib/i18n/server';
 import type { Language } from '@/config/settings';
+import { SITE_URL } from '@/app/[lang]/constants/static-pages';
+import { chartHref } from '@/lib/charts/contract';
 import { chartCopyKeys, type ChartCopy } from '@/lib/charts/copy';
 import { fandomCopyKeys, type FandomCopy } from '@/lib/charts/fandom-copy';
 import FandomExplorer from '@/components/charts/FandomExplorer';
@@ -13,7 +15,7 @@ export async function generateMetadata({ params }: Props) {
     const t = await getTranslations(lang as Language);
     return {
         title: t('kpop_fandom.explore'),
-        alternates: { canonical: `https://chart.picnic.fan/${lang}/charts/artists` },
+        alternates: { canonical: `${SITE_URL}${chartHref(lang)}/artists` },
     };
 }
 export default async function ArtistReportsPage({ params }: Props) {

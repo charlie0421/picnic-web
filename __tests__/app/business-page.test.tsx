@@ -34,8 +34,8 @@ describe('localized first-party business route', () => {
 
   it('generates canonical and alternate URLs for the actual business route', async () => {
     const metadata = await generateMetadata({ params: Promise.resolve({ lang: 'ko' }) });
-    expect(metadata.alternates?.canonical).toBe('https://chart.picnic.fan/ko/charts/business');
-    expect(metadata.alternates?.languages?.['zh-TW']).toBe('https://chart.picnic.fan/zh-tw/charts/business');
+    expect(metadata.alternates?.canonical).toBe('https://www.picnic.fan/ko/charts/business');
+    expect(metadata.alternates?.languages?.['zh-TW']).toBe('https://www.picnic.fan/zh-tw/charts/business');
   });
 
   it('provides its own localized document without the tracked application shell', async () => {

@@ -1,6 +1,5 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { BarChart3 } from 'lucide-react';
 import { chartHref } from '@/lib/charts/contract';
@@ -23,10 +22,8 @@ export default function ChartMenuLink() {
   const pathname = usePathname();
   const locale = pathname.split('/')[1] || 'en';
   const { tDynamic } = useTranslations();
-  const [hostname, setHostname] = useState<string>();
-  useEffect(() => setHostname(window.location.hostname), []);
   return (
-    <a href={chartHref(locale, hostname)} aria-current={pathname.endsWith('/charts') ? 'page' : undefined} style={linkStyle}
+    <a href={chartHref(locale)} aria-current={pathname.endsWith('/charts') ? 'page' : undefined} style={linkStyle}
       className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-bold text-indigo-800 hover:bg-primary-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 sm:gap-2 sm:px-3 sm:text-sm">
       <BarChart3 className="hidden h-4 w-4 sm:block" aria-hidden="true" />
       <span>{tDynamic('nav_kpop_dashboard', labels[locale] || labels.en) || labels[locale] || labels.en}</span>

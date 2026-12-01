@@ -125,9 +125,9 @@ export function parseChartSnapshot(input: unknown, expected: ChartFilters): Char
   return { schema_version: 1, country_basis: countryBasis, status: data.status as ChartSnapshot['status'], published_at: published, refresh_due_at: due, period: { start, end, days: expected.days }, filters: { country: expected.country, entity: expected.entity, group_mode: expected.group_mode, group_gender: expected.group_gender, metric: expected.metric }, available_countries: Array.from(new Set(data.available_countries as string[])), available_days: Array.from(new Set(data.available_days as (7 | 30 | 90)[])), summary: cleanSummary, rankings, series_granularity: granularity, series };
 }
 
-export function chartHref(locale: string, hostname?: string): string {
-  const lang = (SUPPORTED_LANGUAGES as readonly string[]).includes(locale) ? locale : 'en';
-  return `${hostname === 'picnic.fan' || hostname === 'www.picnic.fan' ? 'https://chart.picnic.fan' : ''}/${lang}/charts`;
+/** The dashboard address on the host that the visitor is on. No host is written: another project can own it. */
+export function chartHref(locale: string): string {
+  return `/${(SUPPORTED_LANGUAGES as readonly string[]).includes(locale) ? locale : 'en'}/charts`;
 }
 
 export function chartHostPath(host: string | null, pathname: string, preferred: string): string | null {
