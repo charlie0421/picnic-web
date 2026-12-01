@@ -117,7 +117,6 @@ export const LOG_EVENT_CODES = [
   'payment.portone.webhook.product.failed',
   'payment.portone.webhook.profile.failed',
   'payment.portone.webhook.provider.failed',
-  'payment.portone.webhook.recovery.failed',
   'payment.portone.webhook.secret.missing',
   'payment.portone.webhook.signature.failed',
   'payment.portone.webhook.verification.failed',

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { after } from 'next/server';
 import { handlePortOneHostedWebhook, verifyPortOneHostedWebhook } from '@/lib/payment/portone-hosted/webhook';
 
@@ -95,94 +95,20 @@ describe('hosted webhook environment binding', () => {
   });
 });
 
-describe('immediate hosted payment recovery in Preview', () => {
-  const deferred = vi.mocked(after);
-  const fetchWorker = vi.fn<typeof fetch>();
-
-  beforeEach(() => {
-    vi.stubEnv('VERCEL_ENV', 'preview');
-    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://isolated-project.supabase.co');
-    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test.jwt.signature');
-    vi.stubGlobal('fetch', fetchWorker);
-    fetchWorker.mockReset();
-    fetchWorker.mockImplementation(async () => new Response(null, { status: 200 }));
-    deferred.mockReset();
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
-
-  it('acks the saved PAID notification before invoking the existing TEST worker', async () => {
-    const response = await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, options('TEST'));
+it.each([false, true])('acknowledges an accepted Preview Paid notification without a web worker call (replayed=%s)', async replayed => {
+  vi.stubEnv('VERCEL_ENV', 'preview');
+  const workerFetch = vi.fn();
+  vi.stubGlobal('fetch', workerFetch);
+  try {
+    const o = options('TEST', { ...receipt('ACCEPTED'), replayed });
+    const response = await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, o);
     expect(response?.status).toBe(200);
     expect(await response?.json()).toEqual({ received: true });
-    expect(fetchWorker).not.toHaveBeenCalled();
-    expect(deferred).toHaveBeenCalledTimes(1);
-    const callback = deferred.mock.calls[0][0];
-    if (typeof callback !== 'function') throw new Error('Expected a deferred callback');
-    await callback();
-    expect(fetchWorker).toHaveBeenCalledExactlyOnceWith(
-      new URL('https://isolated-project.supabase.co/functions/v1/portone-hosted-recovery'),
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'content-type': 'application/json', apikey: 'test.jwt.signature', Authorization: 'Bearer test.jwt.signature' },
-        body: '{"environment":"TEST"}',
-        redirect: 'error',
-        signal: expect.any(AbortSignal),
-      }),
-    );
-  });
-
-  it('sends an opaque Supabase key only on apikey', async () => {
-    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'sb_secret_test_key');
-    expect((await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, options('TEST')))?.status).toBe(200);
-    const callback = deferred.mock.calls[0]?.[0];
-    if (typeof callback !== 'function') throw new Error('Expected a deferred callback');
-    await callback();
-    expect(fetchWorker.mock.calls[0]?.[1]?.headers).toEqual({ 'content-type': 'application/json', apikey: 'sb_secret_test_key' });
-  });
-
-  it.each([
-    ['replayed', 'TEST', 'Transaction.Paid', { ...receipt('ACCEPTED'), replayed: true }],
-    ['ignored', 'TEST', 'Transaction.Paid', receipt('IGNORED', 'SCOPE_MISMATCH')],
-    ['LIVE', 'LIVE', 'Transaction.Paid', receipt('ACCEPTED')],
-    ['unpaid', 'TEST', 'Transaction.Ready', receipt('ACCEPTED')],
-  ] as const)('does not invoke recovery for %s delivery', async (_name, environment, type, result) => {
-    expect((await handlePortOneHostedWebhook(body(type), headers, options(environment, result)))?.status).toBe(200);
-    expect(deferred).not.toHaveBeenCalled();
-    expect(fetchWorker).not.toHaveBeenCalled();
-  });
-
-  it('does not invoke immediate recovery on the production deployment', async () => {
-    vi.stubEnv('VERCEL_ENV', 'production');
-    expect((await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, options('TEST')))?.status).toBe(200);
-    expect(deferred).not.toHaveBeenCalled();
-    expect(fetchWorker).not.toHaveBeenCalled();
-  });
-
-  it('never starts recovery when the durable receipt fails', async () => {
-    const o = options('TEST');
-    o.receive.mockRejectedValueOnce(new Error('receipt unavailable'));
-    expect((await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, o))?.status).toBe(503);
-    expect(deferred).not.toHaveBeenCalled();
-  });
-
-  it('keeps the durable acknowledgement when scheduling fails', async () => {
-    deferred.mockImplementationOnce(() => { throw new Error('after unavailable'); });
-    const response = await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, options('TEST'));
-    expect(response?.status).toBe(200);
-    expect(deferred).toHaveBeenCalledTimes(1);
-    expect(fetchWorker).not.toHaveBeenCalled();
-  });
-
-  it('keeps the durable acknowledgement when the worker request fails', async () => {
-    fetchWorker.mockRejectedValueOnce(new Error('worker unavailable'));
-    const response = await handlePortOneHostedWebhook(body('Transaction.Paid'), headers, options('TEST'));
-    expect(response?.status).toBe(200);
-    const callback = deferred.mock.calls[0][0];
-    if (typeof callback !== 'function') throw new Error('Expected a deferred callback');
-    await expect(callback()).resolves.toBeUndefined();
-    expect(fetchWorker).toHaveBeenCalledTimes(1);
-  });
+    expect(o.receive).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(after)).not.toHaveBeenCalled();
+    expect(workerFetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
 });

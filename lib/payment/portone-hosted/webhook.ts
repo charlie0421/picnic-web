@@ -1,7 +1,5 @@
 import 'server-only';
 import { Webhook } from '@portone/server-sdk';
-import { after } from 'next/server';
-import { logSafeWarn } from '@/utils/log-safe-error';
 import { boundedId, record, type PortOneEnvironment } from '../portone-test/protocol';
 import { readPortOneHostedChannels, type HostedChannels } from './config';
 import { HOSTED_EVENT_CONTRACT, type HostedEvent, type HostedEventReceipt, type HostedWebhookEventType } from './repository';
@@ -49,36 +47,6 @@ const defaults: Options = {
   receive: event => createPortOneHostedDependencies().repository.receiveHostedEvent(event),
 };
 
-function schedulePreviewRecovery() {
-  try {
-    after(async () => {
-      try {
-        const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-        const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-        if (!url || !key) throw new Error('RECOVERY_WORKER_UNAVAILABLE');
-        const endpoint = new URL('/functions/v1/portone-hosted-recovery', url);
-        if (endpoint.protocol !== 'https:') throw new Error('RECOVERY_WORKER_UNAVAILABLE');
-        const headers: Record<string, string> = { 'content-type': 'application/json', apikey: key };
-        // Supabase receives legacy JWT credentials as Bearer. Opaque API keys use apikey.
-        if (!key.startsWith('sb_secret_') && !key.startsWith('sb_publishable_')) headers.Authorization = `Bearer ${key}`;
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ environment: 'TEST' }),
-          redirect: 'error',
-          signal: AbortSignal.timeout(10_000),
-        });
-        await response.body?.cancel();
-        if (!response.ok) logSafeWarn('payment.portone.webhook.recovery.failed', undefined, { httpStatus: response.status });
-      } catch {
-        logSafeWarn('payment.portone.webhook.recovery.failed', undefined);
-      }
-    });
-  } catch {
-    logSafeWarn('payment.portone.webhook.recovery.failed', undefined);
-  }
-}
-
 /**
  * Hosted web_ notifications become durable unverified hints. Returns null when the delivery is not a hosted order,
  * so the existing handler keeps its routing. A 2xx means only that the hint is durably handled, never payment proof.
@@ -109,10 +77,5 @@ export async function handlePortOneHostedWebhook(rawBody: string, headers: Heade
   } catch { return respond({ error: 'WEB_PAYMENT_NOTIFICATION_UNAVAILABLE' }, 503); }
   // A local TEST drill can share the store secret; its web_ orders are not hosted orders and keep their own path.
   if (receipt.outcome === 'IGNORED' && receipt.reasonCode === 'UNKNOWN_PAYMENT') return null;
-  // The receipt is committed before attempting the wake-up. Cron can still process it if this call fails.
-  if (process.env.VERCEL_ENV === 'preview' && environment === 'TEST' && eventType === 'TRANSACTION_PAID'
-    && receipt.outcome === 'ACCEPTED' && !receipt.replayed && receipt.orderId) {
-    schedulePreviewRecovery();
-  }
   return respond({ received: true }, 200);
 }

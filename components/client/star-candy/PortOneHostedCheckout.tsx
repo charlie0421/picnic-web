@@ -84,7 +84,8 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   const pending = outcome === 'PENDING';
   const waiting = waitingForStatus(outcome);
   // Launch only while nothing is recorded for this order. Any recorded outcome is reported, never relaunched.
-  const canPay = Boolean(canLaunch && quote && productId && sameProduct && (outcome === null || outcome === 'NOT_SUBMITTED' || outcome === 'UNAVAILABLE')
+  const canPay = Boolean(canLaunch && quote && productId && sameProduct
+    && (outcome === 'NOT_SUBMITTED' || (!attempt?.launched && (outcome === null || outcome === 'UNAVAILABLE')))
     && Date.parse(quote.expiresAt) > Date.now() && attempt?.input.acceptedPolicyVersion === policy);
   // On a return, with or without a saved quote, an owned positive NOT_SUBMITTED allows one explicit same-order reopen.
   // It always comes from the canonical server checkout. Never a new order, a saved price or a stored token.
@@ -168,7 +169,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   }
 
   useEffect(() => {
-    if (resumeOrderId) void run(refresh);
+    if (resumeOrderId || (sameProduct && quote && restored.attempt?.launched)) void run(refresh);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeOrderId]);
 
@@ -178,18 +179,52 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
     await run(async () => {
       // A new purchase after an ended attempt starts without the old outcome.
       setOutcome(null);
-      const input = (sameProduct ? attempt?.input : null) ?? { productId: productId.toUpperCase(), provider: 'portone' as const, billingCountry: 'KR',
+      setBuyerNeeded(false);
+      setBuyer({ fullName: '', email: '', phoneNumber: '' });
+      const priorInput = sameProduct && attempt?.input.acceptedPolicyVersion === policy ? attempt.input : null;
+      const input = priorInput ?? { productId: productId.toUpperCase(), provider: 'portone' as const, billingCountry: 'KR',
         requestId: crypto.randomUUID(), acceptedPolicyVersion: policy };
       save({ input, launched: false });
+      let next: HostedQuote;
       try {
-        const next = await readHostedQuote(input);
-        save({ input, launched: false, quote: next });
+        next = await readHostedQuote(input);
       } catch (error) {
         // A refused or closed order leaves nothing to resume. The visitor can retry later or pick another method.
         if (error instanceof HostedQuoteRefused || error instanceof HostedUnavailable) clear();
         throw error;
       }
+      if (!mounted.current) return;
+      const nextAttempt = { input, launched: false, quote: next };
+      save(nextAttempt);
+      // A changed quote must be displayed and confirmed before opening the PG window.
+      if (next.amount !== productPreview.amount || next.name !== productPreview.name) return;
+      const entry = await readHostedCheckout(next, input.productId);
+      await launchPayment(entry, next, nextAttempt);
     });
+  }
+
+  async function launchPayment(entry: HostedCheckout, launchQuote: HostedQuote, savedAttempt?: HostedAttempt,
+    buyerDetails?: typeof buyer) {
+    if (!mounted.current) return;
+    if (entry.sdk.buyer === 'NAME_EMAIL_PHONE' && !buyerDetails) {
+      setBuyerNeeded(true);
+      return;
+    }
+    const request = buildHostedPaymentRequest(entry, launchQuote, { origin: window.location.origin, language, mobile: mobileBrowser(),
+      buyer: entry.sdk.buyer === 'NAME_EMAIL_PHONE' ? buyerDetails : undefined });
+    if (typeof window.PortOne?.requestPayment !== 'function' && !await portOneService.initialize()) throw new Error('SDK_UNAVAILABLE');
+    if (!mounted.current) return;
+    // Saved before launch: a mobile REDIRECTION leaves this page, and the return resumes by order.
+    if (savedAttempt) save({ ...savedAttempt, launched: true });
+    setOutcome(null);
+    const response: unknown = await window.PortOne.requestPayment(request);
+    const result = readHostedResponse(response, entry.sdk.paymentId);
+    // The token stays in memory and goes only to the server in a POST body.
+    const state = result.kind === 'CONFIRM'
+      ? await confirmHosted(launchQuote.orderId, { paymentId: entry.sdk.paymentId, txId: result.txId, paymentToken: result.paymentToken,
+        continuation: entry.continuation })
+      : result.kind === 'NOT_PAID' ? await readHostedStatus(launchQuote.orderId) : await lookupHosted(launchQuote.orderId);
+    settle(state);
   }
 
   async function startPayment() {
@@ -199,31 +234,14 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
     await run(async () => {
       // Every launch re-reads the owned server checkout, which re-runs entry authorization and releases settings only
       // while the order is not submitted. A reopen rebuilds the launch from that response alone.
-      let entry: HostedCheckout; let launchQuote: HostedQuote;
+      const buyerDetails = buyerNeeded ? buyer : undefined;
       if (fromQuote && savedQuote && savedProduct) {
-        entry = await readHostedCheckout(savedQuote, savedProduct.toUpperCase()); launchQuote = savedQuote;
+        const entry = await readHostedCheckout(savedQuote, savedProduct.toUpperCase());
+        await launchPayment(entry, savedQuote, savedAttempt ?? undefined, buyerDetails);
       } else if (reopenOrder) {
         const reopened = await readHostedCheckoutForOrder(reopenOrder, productName ?? (() => null));
-        entry = reopened.entry; launchQuote = reopened.quote;
-      } else return;
-      if (entry.sdk.buyer === 'NAME_EMAIL_PHONE' && !buyerNeeded) {
-        // Ask only when the server channel needs PG buyer fields. The values are never stored.
-        if (mounted.current) setBuyerNeeded(true);
-        return;
+        await launchPayment(reopened.entry, reopened.quote, undefined, buyerDetails);
       }
-      const request = buildHostedPaymentRequest(entry, launchQuote, { origin: window.location.origin, language, mobile: mobileBrowser(),
-        buyer: entry.sdk.buyer === 'NAME_EMAIL_PHONE' ? buyer : undefined });
-      if (typeof window.PortOne?.requestPayment !== 'function' && !await portOneService.initialize()) throw new Error('SDK_UNAVAILABLE');
-      // Saved before launch: a mobile REDIRECTION leaves this page, and the return resumes by order.
-      if (fromQuote && savedAttempt) save({ ...savedAttempt, launched: true });
-      const response: unknown = await window.PortOne.requestPayment(request);
-      const result = readHostedResponse(response, entry.sdk.paymentId);
-      // The token stays in memory and goes only to the server in a POST body.
-      const state = result.kind === 'CONFIRM'
-        ? await confirmHosted(launchQuote.orderId, { paymentId: entry.sdk.paymentId, txId: result.txId, paymentToken: result.paymentToken,
-          continuation: entry.continuation })
-        : result.kind === 'NOT_PAID' ? await readHostedStatus(launchQuote.orderId) : await lookupHosted(launchQuote.orderId);
-      settle(state);
     });
   }
 
