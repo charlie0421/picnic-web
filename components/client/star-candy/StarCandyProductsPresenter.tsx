@@ -44,7 +44,7 @@ export function StarCandyProductsPresenter({
   const { t, currentLanguage } = useLanguageStore();
   const { user, userProfile, loadUserProfile, isInitialized } = useAuth();
   const isAdmin = isAdminProfile(userProfile);
-  const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && isAdmin;
+  const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && userProfile?.is_admin === true;
   const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
   const selectedPaymentMethod = hostedCheckoutAllowed ? selectedMethod : 'paypal';

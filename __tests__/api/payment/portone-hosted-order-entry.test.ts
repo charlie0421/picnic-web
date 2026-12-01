@@ -33,7 +33,7 @@ beforeEach(() => {
   mocks.profileTable.mockImplementation((table: string) => {
     expect(table).toBe('user_profiles');
     return { select: (columns: string) => {
-      expect(columns).toBe('is_admin, is_super_admin');
+      expect(columns).toBe('is_admin');
       return { eq: (column: string, value: string) => {
         expect([column, value]).toEqual(['id', USER]);
         return { is: (column: string, value: unknown) => {
@@ -82,9 +82,10 @@ describe('PortOne hosted order HTTP boundary', () => {
     expect(mocks.profileTable).not.toHaveBeenCalled();
     expect(mocks.deps).not.toHaveBeenCalled();
   });
-  it('allows a super-admin to open hosted checkout in administrator-only mode', async () => {
+  it.each([['checkout', '{}'], ['confirm', CONFIRM]] as const)('blocks %s for a super-admin without the trial role', async (action, body) => {
     mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
-    expect((await createPortOneHostedOrderHandler('checkout')(request('{}'), params)).status).toBe(200);
+    expect((await createPortOneHostedOrderHandler(action)(request(body, {}, action), params)).status).toBe(409);
+    expect(mocks.deps).not.toHaveBeenCalled();
   });
   it('allows a plain admin to submit a confirmation in administrator-only mode', async () => {
     mocks.profile.mockResolvedValue({ data: { is_admin: true, is_super_admin: false }, error: null });

@@ -13,7 +13,7 @@ vi.mock('@/lib/supabase/server', () => ({
     from: (table: string) => {
       expect(table).toBe('user_profiles');
       return { select: (columns: string) => {
-        expect(columns).toBe('is_admin, is_super_admin');
+        expect(columns).toBe('is_admin');
         return { eq: (column: string, value: string) => {
           expect([column, value]).toEqual(['id', mocks.user]);
           return { is: (column: string, value: unknown) => {
@@ -147,14 +147,12 @@ describe('POST /api/payment/orders', () => {
     expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_ORDER_UNAVAILABLE' });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
-  it('allows a super-admin to request a PortOne quote through the existing order RPC', async () => {
+  it('declines a PortOne order for a super-admin without the trial role', async () => {
     mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
-    const reply = rpcData();
-    Object.assign(reply.quote, { provider: 'PORTONE', environment: 'LIVE', currency: 'KRW', billing_country: 'KR', amount_minor: '1700' });
-    data = reply;
-    const response = await request(JSON.stringify({ ...input, provider: 'portone', billingCountry: 'KR' }));
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ quote: { provider: 'portone', currency: 'KRW' } });
+    const response = await request();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
   it.each([['', null, 401], ['owner', { status: 401 }, 401], ['owner', { status: 403 }, 401],
     ['owner', { status: 500 }, 503], ['owner', { message: 'PRIVATE_AUTH' }, 503], ['not-a-uuid', null, 503]])

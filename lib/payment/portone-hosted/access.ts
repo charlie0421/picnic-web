@@ -1,5 +1,4 @@
 import 'server-only';
-import { ADMIN_FLAG_COLUMNS, isAdminProfile } from '@/lib/auth/is-admin';
 import type { createSupabaseServerClient } from '@/lib/supabase/server';
 import { PORTONE_HOSTED_CHECKOUT_ENABLED } from '../availability';
 
@@ -9,10 +8,10 @@ export async function canStartPortOnePayment(session: Session, actorUserId: stri
   if (!PORTONE_HOSTED_CHECKOUT_ENABLED) return false;
 
   const profile = await session.from('user_profiles')
-    .select(ADMIN_FLAG_COLUMNS)
+    .select('is_admin')
     .eq('id', actorUserId)
     .is('deleted_at', null)
     .maybeSingle();
   if (profile.error) throw new Error('PORTONE_HOSTED_PROFILE_UNAVAILABLE');
-  return isAdminProfile(profile.data);
+  return profile.data?.is_admin === true;
 }

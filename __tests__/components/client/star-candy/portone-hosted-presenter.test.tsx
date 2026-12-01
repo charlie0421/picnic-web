@@ -129,6 +129,14 @@ describe('star-candy PortOne administrator trial', () => {
     mocks.auth.userProfile = { is_admin: true }; server();
     expect((await renderPresenter()).disabled).toBe(false);
   });
+  it('keeps the PayPal storefront for a super-admin without the PortOne trial role', async () => {
+    enableHosted();
+    server();
+    mocks.auth.userProfile = { is_admin: false, is_super_admin: true };
+    expect((await renderPresenter()).disabled).toBe(false);
+    expect(screen.getByText('PayPal')).toBeTruthy();
+    expect(screen.queryByText('Port One')).toBeNull();
+  });
   it('opens consent for an administrator with the hosted flag alone', async () => {
     enableHosted();
     mocks.auth.userProfile = { is_admin: true };
