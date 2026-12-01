@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chartFreshness, chartHref, chartHostPath, parseChartSnapshot, parseChartFilters } from '@/lib/charts/contract';
+import { chartFreshness, chartHref, parseChartSnapshot, parseChartFilters } from '@/lib/charts/contract';
 
 const available = (value: number) => ({ status: 'available', value });
 const filters = { country: 'ALL', days: 7, entity: 'artist', group_mode: 'direct', group_gender: 'all', metric: 'voters' } as const;
@@ -122,11 +122,7 @@ describe('public chart boundary', () => {
     expect(() => parseChartSnapshot({ ...input, series: [{ ...series[0], days: null }] }, daily)).toThrow();
     expect(() => parseChartSnapshot({ ...input, series_granularity: null }, daily)).toThrow();
   });
-  it('names the path of the main site for the chart host, and links stay on the host the visitor is on', () => {
-    expect(chartHostPath('/ko')).toBe('/ko/charts');
-    expect(chartHostPath('/')).toBe('/charts');
-    expect(chartHostPath('/en/vote')).toBe('/en/vote');
-    expect(chartHostPath('/xx')).toBe('/xx');
+  it('links stay on the host the visitor is on', () => {
     expect(chartHref('ko')).toBe('/ko/charts');
     expect(chartHref('zh-tw')).toBe('/zh-tw/charts');
     expect(chartHref('xx')).toBe('/en/charts');

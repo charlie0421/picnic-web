@@ -15,6 +15,7 @@ describe('chart hostname', () => {
   it.each([
     ['/', '/charts'], ['/?country=ID', '/charts?country=ID'],
     ['/ko', '/ko/charts'], ['/zh-tw', '/zh-tw/charts'], ['/ko/', '/ko/charts'],
+    ['/k%6f', '/ko/charts'], ['/KO', '/ko/charts'], ['/zh', '/zh-cn/charts'], ['/zh-Hant', '/zh-tw/charts'], ['/jp/', '/ja/charts'], ['/%E0%A4%A', '/%E0%A4%A'],
     ['/charts', '/charts'], ['/charts/business', '/charts/business'],
     ['/ko/charts', '/ko/charts'], ['/ko/charts?country=ID&days=30', '/ko/charts?country=ID&days=30'],
     ['/id/charts/business', '/id/charts/business'], ['/en/charts/artists?id=1&entity=artist', '/en/charts/artists?id=1&entity=artist'],
@@ -31,8 +32,12 @@ describe('chart hostname', () => {
     expect(new URL(res.headers.get('location')!).host).toBe('www.picnic.fan');
   });
 
-  it.each(['POST', 'PUT', 'DELETE'])('does not relay a %s body to the main site', async (method) => {
-    const res = await middleware(request('/ko/charts/business', method));
+  it.each(['CHART.PICNIC.FAN', 'chart.picnic.fan:443', 'Chart.Picnic.Fan:3000'])('knows itself as %s', async (host) => {
+    expect((await middleware(request('/ko', 'GET', host))).headers.get('location')).toBe('https://www.picnic.fan/ko/charts');
+  });
+
+  it.each(['POST', 'PUT', 'DELETE'].flatMap((method) => ['/', '/ko', '/ko/charts/business'].map((address) => [method, address])))('does not relay a %s body to the main site (%s)', async (method, address) => {
+    const res = await middleware(request(address, method));
     expect(res.status).toBe(405);
     expect(res.headers.get('allow')).toBe('GET, HEAD');
     expect(res.headers.has('location')).toBe(false);
@@ -44,27 +49,25 @@ describe('chart hostname', () => {
   });
 });
 
-// The redirects of next.config.js run before the middleware. Without rules for this host, its
-// first page and its language pages go to the vote list.
+// The redirects of next.config.js run before the middleware and for every method. Those for the first
+// page and the language pages would take the chart host to the vote list, and a redirect to another
+// host there would relay a body. They leave the chart host to the middleware.
 describe('chart hostname in next.config.js', () => {
-  type Rule = { source: string; destination: string; permanent: boolean; has?: { type: string; value: string }[] };
+  type Rule = { source: string; destination: string; has?: { type: string; value: string }[]; missing?: { type: string; value: string }[] };
   const rules = async () => (createRequire(import.meta.url)(path.join(process.cwd(), 'next.config.js')) as { redirects: () => Promise<Rule[]> }).redirects();
+  const applies = (rule: Rule, hostname: string) => {
+    const matches = (item: { type: string; value: string }) => item.type === 'host' && new RegExp(`^${item.value}$`).test(hostname);
+    return (rule.has ?? []).every(matches) && !(rule.missing ?? []).some(matches);
+  };
 
-  it('comes before the rules of the main site', async () => {
-    const languages = SUPPORTED_LANGUAGES.join('|');
-    const has = [{ type: 'host', value: 'chart\\.picnic\\.fan' }];
-    expect((await rules()).slice(0, 2)).toEqual([
-      { source: '/', has, destination: 'https://www.picnic.fan/charts', permanent: false },
-      { source: `/:lang(${languages})`, has, destination: 'https://www.picnic.fan/:lang/charts', permanent: false },
-    ]);
+  it.each(['/', `/:lang(${SUPPORTED_LANGUAGES.join('|')})`])('leaves %s of the chart host to the middleware, and no other host', async (source) => {
+    const found = (await rules()).filter((rule) => rule.source === source);
+    expect(found).toHaveLength(1);
+    expect(applies(found[0], 'chart.picnic.fan')).toBe(false);
+    for (const host of ['www.picnic.fan', 'picnic.fan', 'preview.picnic.fan', 'localhost', 'chartXpicnic.fan', 'chart.picnic.fan.evil.test', 'chart-md.picnic.fan']) expect(applies(found[0], host)).toBe(true);
   });
 
-  it('names the host exactly', async () => {
-    const hosts = (await rules()).flatMap((rule) => rule.has ?? []).filter((item) => item.type === 'host').map((item) => new RegExp(`^${item.value}$`));
-    expect(hosts.length).toBe(2);
-    for (const host of hosts) {
-      expect(host.test('chart.picnic.fan')).toBe(true);
-      for (const other of ['www.picnic.fan', 'picnic.fan', 'chartXpicnic.fan', 'chart.picnic.fan.evil.test', 'chart-md.picnic.fan']) expect(host.test(other)).toBe(false);
-    }
+  it('never redirects to another host', async () => {
+    for (const rule of await rules()) expect(rule.destination).toMatch(/^\/(?!\/)/);
   });
 });

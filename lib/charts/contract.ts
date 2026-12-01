@@ -130,13 +130,6 @@ export function chartHref(locale: string): string {
   return `/${(SUPPORTED_LANGUAGES as readonly string[]).includes(locale) ? locale : 'en'}/charts`;
 }
 
-/** The path on the main site for a path of chart.picnic.fan. The main site adds a missing language. */
-export function chartHostPath(pathname: string): string {
-  if (pathname === '/') return '/charts';
-  const locale = pathname.replace(/^\//, '').replace(/\/$/, '');
-  return (SUPPORTED_LANGUAGES as readonly string[]).includes(locale) ? `/${locale}/charts` : pathname;
-}
-
 export function chartFreshness(snapshot: Pick<ChartSnapshot, 'published_at' | 'refresh_due_at'>, now: number): 'current' | 'stale' | 'expired' {
   if (snapshot.published_at && now - Date.parse(snapshot.published_at) >= 48 * 60 * 60 * 1000) return 'expired';
   if (snapshot.refresh_due_at && now > Date.parse(snapshot.refresh_due_at)) return 'stale';

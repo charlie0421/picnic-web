@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from "./config/settings";
 import { createServerClient } from '@supabase/ssr';
 import { AUTH_CALLBACK_PATH, STATIC_ASSET_PATH, decideLocaleRoute } from './lib/i18n/locale-routing';
-import { chartHostPath } from './lib/charts/contract';
+import { chartHostPath, isChartHost } from './lib/charts/host';
 import { createSessionCookieStore } from './lib/supabase/session-cookies';
 
 function isLoginPath(pathname: string): boolean {
@@ -26,8 +26,8 @@ function buildForwardedRequestHeaders(req: NextRequest): Headers {
 
 export async function middleware(req: NextRequest) {
   // chart.picnic.fan 은 화면을 갖지 않는다. 모두 www 로 보낸다. 로그인 쿠키가 호스트 전용이라 여기서는 로그인이 이어지지 않는다.
-  // 첫 화면과 언어 주소는 next.config.js 의 리다이렉트가 middleware 보다 먼저 보낸다.
-  if (req.headers.get('host')?.toLowerCase() === 'chart.picnic.fan') {
+  // next.config.js 의 첫 화면·언어 주소 규칙은 이 호스트를 비켜 간다(설정 리다이렉트는 메서드를 가리지 않아 본문을 다른 호스트로 넘길 수 있다).
+  if (isChartHost(req.headers.get('host'))) {
     const path = req.nextUrl.pathname;
     if (!STATIC_ASSET_PATH.test(path) && !path.startsWith('/api/') && !path.startsWith('/_next/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
