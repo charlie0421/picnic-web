@@ -57,8 +57,8 @@ describe('useOAuthError', () => {
     expect(mocks.replace.mock.calls.flat().join()).not.toContain('/login/error');
   });
 
-  it('does nothing without an error', () => {
-    mocks.params = new URLSearchParams();
+  it.each(['', 'error='])('does nothing without an error (%j)', (query) => {
+    mocks.params = new URLSearchParams(query);
     renderHook(() => useOAuthError(true));
     expect(mocks.replace).not.toHaveBeenCalled();
   });

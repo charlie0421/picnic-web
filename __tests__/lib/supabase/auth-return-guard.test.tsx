@@ -28,7 +28,7 @@ afterEach(() => {
 describe('the return guard after a login', () => {
   it.each([
     ['/ko/login', true], ['/ko/login/', true], ['/login', true], ['/auth/loading', true], ['/ko', true],
-    ['/ko/login?returnTo=%2Fko%2Fmypage', true], ['/ko/login?error=auth_exchange_failed', false], ['/login?error=server_error&returnTo=%2Fko%2Fmypage', false],
+    ['/ko/login?returnTo=%2Fko%2Fmypage', true], ['/ko/login?error=', true], ['/ko/login?error=auth_exchange_failed', false], ['/login?error=server_error&returnTo=%2Fko%2Fmypage', false],
     ['/ko/login/error', false], ['/login/error', false], ['/ko/vote', false],
   ])('%s: moves %s', (address, moves) => {
     const { pathname, search } = new URL(address, 'https://www.picnic.fan');

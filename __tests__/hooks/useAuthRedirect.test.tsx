@@ -10,7 +10,7 @@ import { useAuthRedirect } from '@/hooks/auth/useAuthRedirect';
 beforeEach(() => { mocks.replace.mockClear(); });
 
 describe('useAuthRedirect', () => {
-  it.each([['', '/ko/vote'], ['returnTo=%2Fko%2Fmypage', '/ko/mypage'], ['error=auth_exchange_failed', null], ['error=server_error&returnTo=%2Fko%2Fmypage', null]])('a logged-in visitor at the login page with "%s" goes to %s', (query, target) => {
+  it.each([['', '/ko/vote'], ['returnTo=%2Fko%2Fmypage', '/ko/mypage'], ['error=', '/ko/vote'], ['error=&returnTo=%2Fko%2Fmypage', '/ko/mypage'], ['error=auth_exchange_failed', null], ['error=server_error&returnTo=%2Fko%2Fmypage', null]])('a logged-in visitor at the login page with "%s" goes to %s', (query, target) => {
     mocks.params = new URLSearchParams(query);
     renderHook(() => useAuthRedirect(true, true, false));
     expect(mocks.replace.mock.calls).toEqual(target ? [[target]] : []);
