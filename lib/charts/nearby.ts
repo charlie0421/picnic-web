@@ -26,3 +26,10 @@ export function hasChartNumbers(snapshot: ChartSnapshot): boolean {
     || [...PUBLIC_CHART_METRICS, 'growth_pct' as const].some(metric => snapshot.summary[metric].status === 'available')
     || snapshot.series.some(point => point.value.status === 'available'));
 }
+
+/** The next daily publication, 00:10 UTC, on the clock of the visitor. Daylight saving time decides which hour that is. */
+export function publicationTime(locale: string, now: number, timeZone?: string): string {
+  const day = 86400000, offset = 10 * 60000;
+  const next = Math.floor((now - offset) / day) * day + day + offset;
+  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short', timeZone }).format(next);
+}

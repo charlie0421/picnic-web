@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ChartDashboard from '@/components/charts/ChartDashboard';
 import en from '@/public/locales/en.json';
+import { publicationTime } from '@/lib/charts/nearby';
 import type { ChartCopy } from '@/lib/charts/copy';
 
 const copy = en.kpop_dashboard as ChartCopy;
@@ -195,8 +196,8 @@ describe('public chart experience', () => {
       expect(screen.getByText(copy.noDataReason)).toBeInTheDocument();
       await waitFor(() => expect(shortcuts()).toHaveLength(2));
       expect(shortcuts()).toEqual([
-        `${copy.allCountries} · ${copy.days.replace('{days}', '7')} · ${copy.group}`,
-        `${copy.allCountries} · ${copy.days.replace('{days}', '90')} · ${copy.group} · ${copy.female}`,
+        `${copy.allCountries} · ${copy.days.replace('{days}', '7')} · ${copy.group} · ${copy.memberRollup}`,
+        `${copy.allCountries} · ${copy.days.replace('{days}', '90')} · ${copy.group} · ${copy.memberRollup} · ${copy.female}`,
       ]);
       expect(screen.queryByText(copy.suppressed)).toBeNull();
       expect(screen.queryByText(copy.unavailable)).toBeNull();
@@ -226,12 +227,64 @@ describe('public chart experience', () => {
       expect(shortcuts()[0]).toBe(`${copy.allCountries} · ${copy.days.replace('{days}', '7')} · ${copy.artist} · ${copy.voters}`);
     });
     it('says when the next publication comes for a closed view', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-07-01T20:00:00Z') });
       serve(['ALL 30 artist direct all voters'], { status: 'empty', published_at: null, refresh_due_at: null });
       render(<ChartDashboard locale="en" copy={copy} />);
-      const time = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(Date.UTC(2026, 0, 1, 0, 10)));
-      expect(await screen.findByText(copy.noDataPending.replace('{time}', time))).toBeInTheDocument();
+      expect(await screen.findByText(copy.noDataPending.replace('{time}', publicationTime('en', Date.now())))).toBeInTheDocument();
       expect(screen.queryByText(copy.noDataReason)).toBeNull();
       await waitFor(() => expect(shortcuts()).toHaveLength(1));
+    });
+    it('tells the two ways to add up a group apart', async () => {
+      serve(['ALL 7 artist direct all voters', 'ALL 7 group direct male voters', 'ALL 7 group member_rollup male voters']);
+      render(<ChartDashboard locale="en" copy={copy} />);
+      await screen.findByText('Test Artist');
+      choose(copy.entity, 'group');
+      await screen.findByText(copy.noDataTitle);
+      choose(copy.gender, 'male');
+      fireEvent.click(screen.getByRole('radio', { name: copy.direct }));
+      fireEvent.change(screen.getByLabelText(copy.metric, { selector: 'select' }), { target: { value: 'purchaser_voters' } });
+      await waitFor(() => expect(shortcuts()).toHaveLength(2));
+      const scope = `${copy.allCountries} · ${copy.days.replace('{days}', '7')} · ${copy.group}`;
+      expect(shortcuts()).toEqual([`${scope} · ${copy.direct} · ${copy.male} · ${copy.voters}`, `${scope} · ${copy.memberRollup} · ${copy.male} · ${copy.voters}`]);
+    });
+    it('announces the search and what it found', async () => {
+      serve(['ALL 30 artist direct all voters']);
+      const { container } = render(<ChartDashboard locale="en" copy={copy} />);
+      const live = container.querySelector('[aria-live="polite"]')!;
+      await waitFor(() => expect(live).toHaveTextContent(copy.nearbyLoading));
+      await waitFor(() => expect(live).toHaveTextContent(`${copy.nearby}: ${copy.allCountries} · ${copy.days.replace('{days}', '30')} · ${copy.artist}`));
+      expect(live).not.toHaveTextContent(copy.nearbyLoading);
+    });
+    it('searches again for a view that it left, and shows no shortcut from before', async () => {
+      const open = new Set(['ALL 30 artist direct all voters', 'KR 7 artist direct all voters']);
+      let hold = false;
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+        if (hold && !label(url).includes(' 7 ')) return new Promise<Response>(() => {});
+        return Response.json(open.has(label(url)) ? answer(url) : answer(url, { status: 'suppressed' }));
+      }));
+      render(<ChartDashboard locale="en" copy={copy} />);
+      await waitFor(() => expect(shortcuts()).toHaveLength(1));
+      choose(copy.country, 'KR');
+      await screen.findByText('Test Artist');
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61000 });
+      hold = true;
+      choose(copy.country, 'ALL');
+      await screen.findByText(copy.noDataTitle);
+      expect(screen.queryByRole('region', { name: copy.nearby })).toBeNull();
+    });
+    it('does not offer a view that it has just seen without numbers', async () => {
+      const open = new Set(['KR 90 artist direct all voters', 'KR 30 artist direct all voters']);
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => Response.json(open.has(label(url)) ? answer(url, { available_countries: ['ALL', 'KR'] }) : answer(url, { status: 'suppressed', available_countries: ['ALL', 'KR'] }))));
+      render(<ChartDashboard locale="en" copy={copy} />);
+      await screen.findByText(copy.noDataTitle);
+      choose(copy.country, 'KR');
+      await waitFor(() => expect(shortcuts()).toHaveLength(2));
+      open.delete('KR 90 artist direct all voters');
+      fireEvent.click(within(screen.getByRole('region', { name: copy.nearby })).getAllByRole('button')[0]);
+      await waitFor(() => expect(screen.getByLabelText(copy.period)).toHaveValue('90'));
+      await screen.findByText(copy.noDataTitle);
+      choose(copy.period, '7');
+      await waitFor(() => expect(shortcuts()).toEqual([expect.stringContaining(copy.days.replace('{days}', '30'))]));
     });
     it('treats a publication without a single number like a hidden one', async () => {
       const hidden = { status: 'suppressed', value: null };

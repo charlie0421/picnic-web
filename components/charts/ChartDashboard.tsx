@@ -6,7 +6,7 @@ import { Activity, BarChart3, Building2, Globe2, Info, LockKeyhole, RefreshCw, S
 import { chartFreshness, DEFAULT_CHART_FILTERS, PUBLIC_CHART_METRICS, type ChartCell, type ChartFilters, type ChartMetric, type ChartSnapshot } from '@/lib/charts/contract';
 import { fandomDetailHref } from '@/lib/charts/fandom';
 import { loadChart } from '@/lib/charts/load';
-import { hasChartNumbers } from '@/lib/charts/nearby';
+import { hasChartNumbers, publicationTime } from '@/lib/charts/nearby';
 import type { ChartCopy } from '@/lib/charts/copy';
 import { useNearbyCharts } from '@/hooks/charts/useNearbyCharts';
 import styles from './charts.module.css';
@@ -90,7 +90,7 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
     results.current?.focus({ preventScroll: true });
     setFilters(view);
   };
-  const nearbyLabel = (view: ChartFilters) => [countryName(view.country), c.days.replace('{days}', String(view.days)), c[view.entity], ...(view.group_gender === 'all' ? [] : [c[view.group_gender]]), ...(view.metric === filters.metric ? [] : [c[view.metric]])].join(' · ');
+  const nearbyLabel = (view: ChartFilters) => [countryName(view.country), c.days.replace('{days}', String(view.days)), c[view.entity], ...(view.entity === 'group' ? [c[view.group_mode === 'direct' ? 'direct' : 'memberRollup']] : []), ...(view.group_gender === 'all' ? [] : [c[view.group_gender]]), ...(view.metric === filters.metric ? [] : [c[view.metric]])].join(' · ');
 
   return (
     <section className={styles.dashboard} aria-labelledby={titleId}>
@@ -125,12 +125,13 @@ export default function ChartDashboard({ locale, copy: c, explorerLabel, synthet
         <div aria-live="polite" aria-atomic="true" className={styles.status}>
           {state === 'loading' && <span className={styles.loading}><RefreshCw size={16} aria-hidden="true" />{c.loading}</span>}
           {state === 'error' && <div className={styles.warning}><Info size={18} aria-hidden="true" /><span>{c.error}</span><button type="button" onClick={() => setRetry(v => v + 1)}>{c.retry}</button></div>}
-          {noNumbers && <div className={styles.notice}><LockKeyhole size={17} aria-hidden="true" /><strong>{c.noDataTitle}</strong><span>{snapshot?.status === 'empty' ? c.noDataPending.replace('{time}', publicationTime(locale)) : c.noDataReason}</span></div>}
+          {noNumbers && <div className={styles.notice}><LockKeyhole size={17} aria-hidden="true" /><strong>{c.noDataTitle}</strong><span>{snapshot?.status === 'empty' ? c.noDataPending.replace('{time}', publicationTime(locale, clock ?? Date.now())) : c.noDataReason}</span></div>}
+          {noNumbers && nearby.searching && <span className={styles.loading}><RefreshCw size={16} aria-hidden="true" />{c.nearbyLoading}</span>}
+          {nearby.found.length > 0 && <span className={styles.srOnly}>{`${c.nearby}: ${nearby.found.map(nearbyLabel).join(', ')}`}</span>}
           {stale && <div className={styles.warning}><Info size={17} aria-hidden="true" />{c.stale}<button type="button" onClick={() => setRetry(v => v + 1)}>{c.retry}</button></div>}
         </div>
 
         <section ref={results} tabIndex={-1} aria-label={c.results}>
-        {noNumbers && nearby.searching && <p className={styles.loading}><RefreshCw size={16} aria-hidden="true" />{c.nearbyLoading}</p>}
         {noNumbers && nearby.found.length > 0 && <section className={styles.nearby} aria-label={c.nearby}><h2>{c.nearby}</h2>
           <div>{nearby.found.map(view => <button key={JSON.stringify(view)} type="button" className={styles.marketPreset} onClick={() => openNearby(view)}>{nearbyLabel(view)}</button>)}</div>
         </section>}
@@ -202,8 +203,6 @@ function SampleDistribution({ title, locale, rows }: {
   );
 }
 
-/** The daily publication, 00:10 UTC, on the visitor's clock. */
-const publicationTime = (locale: string) => new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(Date.UTC(2026, 0, 1, 0, 10)));
 const lastDate = (point: { date: string; days: number }) => new Date(Date.parse(point.date) + (point.days - 1) * 86400000).toISOString().slice(0, 10);
 
 function Trend({ series, label, locale, empty }: { series: ChartSnapshot['series']; label: string; locale: string; empty: string }) {

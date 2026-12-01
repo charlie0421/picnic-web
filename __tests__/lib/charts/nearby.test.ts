@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CHART_FILTERS, parseChartFilters, type ChartFilters, type ChartSnapshot } from '@/lib/charts/contract';
-import { hasChartNumbers, nearbyCharts } from '@/lib/charts/nearby';
+import { hasChartNumbers, nearbyCharts, publicationTime } from '@/lib/charts/nearby';
 
 const view = (over: Partial<ChartFilters>): ChartFilters => ({ ...DEFAULT_CHART_FILTERS, ...over });
 const label = (f: ChartFilters) => [f.country, f.days, f.entity, f.group_mode, f.group_gender, f.metric].join(' ');
@@ -63,4 +63,16 @@ describe('whether a publication has numbers', () => {
     ['a suppressed publication', { ...base, status: 'suppressed', rankings: [{}] }, false],
     ['a closed publication', { ...base, status: 'empty', rankings: [{}] }, false],
   ])('%s', (_, snapshot, expected) => { expect(hasChartNumbers(snapshot as ChartSnapshot)).toBe(expected); });
+});
+
+describe('the time of the next publication on the clock of the visitor', () => {
+  it.each([
+    ['in winter', '2026-12-01T20:00:00Z', 'America/New_York', '7:10 PM EST'],
+    ['in summer', '2026-07-01T20:00:00Z', 'America/New_York', '8:10 PM EDT'],
+    ['before it, hours before the clocks change', '2026-11-01T00:09:00Z', 'America/New_York', '8:10 PM EDT'],
+    ['after it, hours before the clocks change', '2026-11-01T00:11:00Z', 'America/New_York', '7:10 PM EST'],
+    ['at the moment of it', '2026-11-01T00:10:00Z', 'America/New_York', '7:10 PM EST'],
+    ['in Seoul', '2026-12-01T20:00:00Z', 'Asia/Seoul', '9:10 AM GMT+9'],
+    ['with a half-hour offset', '2026-12-01T20:00:00Z', 'Asia/Kolkata', '5:40 AM GMT+5:30'],
+  ])('%s', (_, now, zone, expected) => { expect(publicationTime('en', Date.parse(now), zone).replace(/\s/g, ' ')).toBe(expected); });
 });
