@@ -1,8 +1,10 @@
 import { withSafeErrors } from '@/utils/with-safe-errors';
 import { NextResponse } from 'next/server';
-import { logSafeError } from '@/utils/log-safe-error';
+import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
+import { isClientAuthError } from '@/utils/log-severity';
 import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
+import { createSessionCookieStore, sharedCookieDomain } from '@/lib/supabase/session-cookies';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE } from '@/config/settings';
 
 function resolveCanonicalOrigin(requestUrl: URL): string {
@@ -20,14 +22,23 @@ function resolveCanonicalOrigin(requestUrl: URL): string {
   return requestUrl.origin;
 }
 
-function isValidInternalRedirect(path: string): boolean {
-  if (!path || typeof path !== 'string') return false;
-  if (!path.startsWith('/') || path.startsWith('//')) return false;
+/** 실제로 이동할 주소로 풀어 본 뒤 같은 출처인지 본다. `/\\호스트` 처럼 다른 출처로 풀리는 경로를 막는다. */
+function resolveInternalRedirect(path: string, origin: string): URL {
   try {
-    const url = new URL(path, 'http://localhost');
-    if (url.origin !== 'http://localhost') return false;
-  } catch { return false; }
-  return true;
+    const url = new URL(path, origin);
+    if (path.startsWith('/') && !path.startsWith('//') && url.origin === origin) return url;
+  } catch {
+    // 풀 수 없는 주소
+  }
+  return new URL('/', origin);
+}
+
+/**
+ * 로그인을 마칠 출처. 로그인 쿠키는 호스트 전용이므로, 콜백이 우리 도메인에서 돌면 **그 호스트**로 돌아가야 세션이 보인다.
+ * 그 밖의 호스트(위조된 Host, *.vercel.app)와 로컬 설정은 설정된 출처로 보낸다.
+ */
+function resolveLoginOrigin(host: string | null, canonical: URL): string {
+  return host && sharedCookieDomain(host) && sharedCookieDomain(canonical.host) ? new URL(`${canonical.protocol}//${host}`).origin : canonical.origin;
 }
 
 function extractLangFromPath(path: string | null | undefined): string | null {
@@ -40,16 +51,30 @@ function extractLangFromPath(path: string | null | undefined): string | null {
     : null;
 }
 
+/** 로그인 페이지는 /[lang]/login 구조다. 복귀 경로, locale 쿠키, 기본 언어 순으로 고른다. */
+function loginPath(
+  cookieStore: { get(name: string): { value: string } | undefined },
+  ...paths: string[]
+): string {
+  const saved = cookieStore.get('locale')?.value;
+  const lang =
+    paths.map(extractLangFromPath).find(Boolean) ||
+    (saved && (SUPPORTED_LANGUAGES as readonly string[]).includes(saved) ? saved : null) ||
+    DEFAULT_LANGUAGE;
+  return `/${lang}/login`;
+}
+
 export const GET = withSafeErrors('auth.callback.get.unhandled', async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const { searchParams } = requestUrl;
-  const canonicalOrigin = resolveCanonicalOrigin(requestUrl);
+  const requestHeaders = await headers();
+  const canonicalOrigin = resolveLoginOrigin(requestHeaders.get('host'), new URL(resolveCanonicalOrigin(requestUrl)));
   const canonicalUrl = new URL(canonicalOrigin);
   const code = searchParams.get('code');
   // 만약 소셜 로그인 제공자로부터 'next' 파라미터를 받는다면,
   // 로그인 후 해당 경로로 리디렉션할 수 있습니다.
   const rawNext = searchParams.get('next') ?? '/';
-  const next = isValidInternalRedirect(rawNext) ? rawNext : '/';
+  const nextUrl = resolveInternalRedirect(rawNext, canonicalOrigin);
 
   if (code) {
     const cookieStore = await cookies();
@@ -58,38 +83,22 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
       host.includes('localhost') ||
       host.startsWith('127.') ||
       host.endsWith('.local');
-    const cookieDomain =
-      !isLocal && (host === 'picnic.fan' || host.endsWith('.picnic.fan'))
-        ? '.picnic.fan'
-        : undefined;
     const secure = canonicalUrl.protocol === 'https:' && !isLocal;
+    const cookieDefaults = { path: '/', sameSite: 'lax' as const, ...(secure ? { secure: true } : {}) };
 
     // Always redirect to the configured canonical origin when available.
-    const redirectResponse = NextResponse.redirect(
-      new URL(next, canonicalOrigin),
-    );
+    const redirectResponse = NextResponse.redirect(nextUrl);
 
+    // 로그인 쿠키는 호스트 전용으로 쓰고 예전 `.picnic.fan` 사본을 만료시킨다(lib/supabase/session-cookies.ts).
+    const sessionCookies = createSessionCookieStore(requestHeaders.get('cookie'), host, { hideSession: true });
     const supabase = createServerClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get(name: string) {
-            return cookieStore.get(name)?.value;
-          },
-          set(name: string, value: string, options: any) {
-            const base = { path: '/', sameSite: 'lax' as const };
-            redirectResponse.cookies.set({ name, value, ...base, ...(secure ? { secure: true } : {}), ...(cookieDomain ? { domain: cookieDomain } : {}), ...options });
-          },
-          remove(name: string, options: any) {
-            const base = { path: '/', sameSite: 'lax' as const };
-            redirectResponse.cookies.set({ name, value: '', ...base, ...(secure ? { secure: true } : {}), ...(cookieDomain ? { domain: cookieDomain } : {}), ...options });
-          },
-        },
-      }
+      { cookies: sessionCookies.cookies },
     );
 
     const { data: exchangeData, error } = await supabase.auth.exchangeCodeForSession(code);
+    sessionCookies.keepVerifiers();
     if (!error) {
       // 탈퇴(soft delete) 처리된 계정은 로그인 차단
       // 신규 가입의 경우 user_profiles row가 아직 생성되지 않았을 수 있으며,
@@ -114,40 +123,13 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
               logSafeError('auth.callback.signout.failed', signOutError);
             }
 
-            // 로그인 페이지는 /[lang]/login 구조이므로 lang prefix 필요
-            const lang =
-              extractLangFromPath(next) ||
-              extractLangFromPath(rawNext) ||
-              (cookieStore.get('locale')?.value &&
-              (SUPPORTED_LANGUAGES as readonly string[]).includes(
-                cookieStore.get('locale')!.value,
-              )
-                ? cookieStore.get('locale')!.value
-                : null) ||
-              DEFAULT_LANGUAGE;
-
-            const withdrawnRedirectUrl = new URL(
-              `/${lang}/login`,
-              canonicalOrigin,
-            );
+            const withdrawnRedirectUrl = new URL(loginPath(cookieStore, nextUrl.pathname), canonicalOrigin);
             withdrawnRedirectUrl.searchParams.set('error', profileError ? 'auth_check_failed' : 'withdrawn');
             const withdrawnResponse = NextResponse.redirect(withdrawnRedirectUrl);
 
-            // exchange 단계에서 set 된 쿠키를 모두 무효화
-            for (const cookie of redirectResponse.cookies.getAll()) {
-              const cookieOptions: any = {
-                path: '/',
-                sameSite: 'lax',
-                maxAge: 0,
-              };
-              if (secure) cookieOptions.secure = true;
-              if (cookieDomain) cookieOptions.domain = cookieDomain;
-              withdrawnResponse.cookies.set({
-                name: cookie.name,
-                value: '',
-                ...cookieOptions,
-              });
-            }
+            // signOut 이 실패했어도 이 로그인의 세션 쿠키는 남기지 않는다
+            sessionCookies.clearSession(process.env.NEXT_PUBLIC_SUPABASE_URL!);
+            sessionCookies.applyTo(withdrawnResponse, cookieDefaults);
 
             return withdrawnResponse;
           }
@@ -158,17 +140,17 @@ export const GET = withSafeErrors('auth.callback.get.unhandled', async function 
       }
 
       // verify 호출 없이 바로 리디렉션
+      sessionCookies.applyTo(redirectResponse, cookieDefaults);
       return redirectResponse;
     }
+
+    // 만료·재사용 code 와 검증값 누락은 일상적이므로 WARN 이다(exchange-code 와 같은 기준).
+    (isClientAuthError(error) ? logSafeWarn : logSafeError)('auth.callback.exchange.failed', error);
   }
 
-  // 인증 실패 또는 오류 시 에러 페이지로 리디렉션합니다.
-  const errorRedirectUrl = new URL('/auth/auth-code-error', canonicalOrigin);
-  errorRedirectUrl.searchParams.set('error', 'Authentication Failed');
-  errorRedirectUrl.searchParams.set(
-    'error_description',
-    'Could not exchange authorization code for a session.'
-  );
+  // 로그인 페이지가 안내 문구를 보여 준다. 오류 내용은 주소에 싣지 않는다.
+  const errorRedirectUrl = new URL(loginPath(await cookies(), nextUrl.pathname), canonicalOrigin);
+  errorRedirectUrl.searchParams.set('error', 'auth_exchange_failed');
 
   return NextResponse.redirect(errorRedirectUrl);
 });

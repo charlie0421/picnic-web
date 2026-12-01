@@ -9,8 +9,8 @@ import { withSafeErrors } from '@/utils/with-safe-errors';
 import { NextResponse, NextRequest } from 'next/server';
 import { logSafeError } from '@/utils/log-safe-error';
 import { SupabaseAuthError } from '@/lib/supabase/error';
-import { cookies } from 'next/headers';
 import { createServerClient } from '@supabase/ssr';
+import { createSessionCookieStore, expiredSharedCookie, isSessionCookie, isVerifierCookie, parseCookiePairs, serializeCookie, sharedCookieDomain } from '@/lib/supabase/session-cookies';
 
 /**
  * Allow-listed origins for CORS preflight + same-site/CSRF checks on logout.
@@ -126,23 +126,12 @@ export const POST = withSafeErrors('auth.logout.post.unhandled', async function 
       ? NextResponse.json({ success: true, message: 'Logged out successfully' })
       : NextResponse.redirect(`${url.origin}/`, 303);
 
-    const cookieStore = await cookies();
+    // 사본이 겹쳐 와도 지금 쓰는 세션을 종료한다. 쿠키는 아래에서 이름마다 두 범위로 지운다.
+    const sessionCookies = createSessionCookieStore(request.headers.get('cookie'), request.headers.get('host'));
     const supabase = createServerClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get(name: string) {
-            return cookieStore.get(name)?.value;
-          },
-          set(name: string, value: string, options: any) {
-            response.cookies.set({ name, value, ...options, path: '/', sameSite: 'lax' });
-          },
-          remove(name: string, options: any) {
-            response.cookies.set({ name, value: '', ...options, path: '/', maxAge: 0, sameSite: 'lax' });
-          },
-        },
-      }
+      { cookies: sessionCookies.cookies },
     );
 
     // 🔧 scope: 'local' 사용 - 429 무한 루프 방지
@@ -198,6 +187,16 @@ export const POST = withSafeErrors('auth.logout.post.unhandled', async function 
         });
       });
     } catch {}
+
+    // 받은 로그인 쿠키를 호스트 전용과 예전 `.picnic.fan` 두 범위에서 모두 지운다. 위의 cookies.set 은 이름마다
+    // 마지막 하나만 남으므로(ResponseCookies) 그 뒤에 헤더로 직접 덧붙인다. Clear-Site-Data 를 모르는 브라우저도 로그아웃된다
+    // (Chromium 은 그 헤더가 있으면 이 응답의 Set-Cookie 를 모두 무시하고 헤더로 지운다).
+    const received = new Set(parseCookiePairs(request.headers.get('cookie')).map((pair) => pair.name));
+    received.forEach((name) => {
+      if (!isSessionCookie(name) && !isVerifierCookie(name)) return;
+      response.headers.append('set-cookie', serializeCookie({ name, value: '', options: { path: '/', maxAge: 0, sameSite: 'lax' } }));
+      if (sharedCookieDomain(request.headers.get('host'))) response.headers.append('set-cookie', expiredSharedCookie(name));
+    });
 
     // 강력 캐시/쿠키 무효화 힌트
     // 주의: storage를 포함하면 localStorage까지 삭제되어 'picnic_last_login' 보존이 불가하므로 제외

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
 import { isClientAuthError } from '@/utils/log-severity';
 import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
+import { createSessionCookieStore } from '@/lib/supabase/session-cookies';
 import { getSocialAuthService } from '@/lib/supabase/social/service';
 
 // 모든 OAuth 제공자 동일 처리: 간단하고 일관된 Supabase 표준 OAuth
@@ -26,28 +26,23 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
     }
 
     // 서버사이드 Supabase 클라이언트 생성
-    const cookieStore = await cookies();
+    const sessionCookies = createSessionCookieStore(request.headers.get('cookie'), request.headers.get('host'), {
+      hideSession: true,
+      secure: request.nextUrl.protocol === 'https:',
+    });
+    const withCookies = (response: NextResponse) => {
+      sessionCookies.applyTo(response, { path: '/', sameSite: 'lax' });
+      return response;
+    };
 
     const supabase = createServerClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get(name: string) {
-            return cookieStore.get(name)?.value;
-          },
-          set(name: string, value: string, options: any) {
-            // 분할 쿠키가 생성될 수 있도록 넓은 경로/도메인 설정을 허용
-            cookieStore.set({ name, value, ...options, path: '/', sameSite: 'lax' });
-          },
-          remove(name: string, options: any) {
-            cookieStore.set({ name, value: '', ...options, path: '/', sameSite: 'lax' });
-          },
-        },
-      }
+      { cookies: sessionCookies.cookies },
     );
 
     const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    sessionCookies.keepVerifiers();
 
     if (error) {
       // SECURITY: never echo Supabase auth error details to clients —
@@ -82,10 +77,11 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
         } catch {
           // 세션 폐기 실패는 응답 코드로 대신 알린다
         }
-        return NextResponse.json(
+        sessionCookies.clearSession(process.env.NEXT_PUBLIC_SUPABASE_URL!);
+        return withCookies(NextResponse.json(
           { error: profileError ? 'withdrawal-check-failed' : 'withdrawn', success: false },
           { status: profileError ? 503 : 403 },
-        );
+        ));
       }
     }
 
@@ -128,7 +124,7 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
       }
     }
 
-    return NextResponse.json({
+    return withCookies(NextResponse.json({
       success: true,
       message: 'OAuth 인증 성공',
       user: {
@@ -136,7 +132,7 @@ export const POST = withSafeErrors('auth.exchange_code.post.unhandled', async fu
         email: data.user?.email,
         provider: data.user?.app_metadata?.provider
       }
-    });
+    }));
 
   } catch (error) {
     // SECURITY: stack traces and raw error messages must not reach API
