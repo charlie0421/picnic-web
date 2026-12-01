@@ -20,6 +20,7 @@ describe('useOAuthError', () => {
   it.each([
     ['error=auth_exchange_failed', 'exchange_failed'],
     ['error=auth_code_missing', 'exchange_failed'],
+    ['error=auth_check_failed', 'check_failed'],
     ['error=server_error&error_description=Secret', 'exchange_failed'],
     ['error=access_denied', 'cancelled'],
     ['error=access_denied&error_code=user_banned', 'exchange_failed'],

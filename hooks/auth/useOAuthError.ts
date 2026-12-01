@@ -48,6 +48,8 @@ export function useOAuthError(mounted: boolean) {
       }
     }
 
-    router.replace(loginErrorPath(providerErrorReason({ error, error_code: searchParams.get('error_code') }), currentLanguage));
+    // auth_check_failed: 이전 배포의 콜백이 회원 조회에 실패했을 때 쓴 값
+    const reason = error === 'auth_check_failed' ? 'check_failed' : providerErrorReason({ error, error_code: searchParams.get('error_code') });
+    router.replace(loginErrorPath(reason, currentLanguage));
   }, [mounted, translationReady, searchParams, router, currentLanguage, showWithdrawnUserDialog, t]);
 }

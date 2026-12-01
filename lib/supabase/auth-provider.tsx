@@ -117,6 +117,8 @@ const AuthProviderComponent = memo(function AuthProviderInternal({ children }: A
       if (!isLocaleRoot && !isLoadingOrLogin) return;
 
       const params = new URLSearchParams(window.location.search);
+      // 오류와 함께 온 로그인 화면은 실패 화면으로 간다(useOAuthError)
+      if (path.includes('/login') && params.has('error')) return;
       const qp = params.get('returnTo') || params.get('return_url');
       const ck = (document.cookie.match(/(?:^|; )auth_return_url=([^;]+)/)?.[1]
         ? decodeURIComponent(document.cookie.match(/(?:^|; )auth_return_url=([^;]+)/)![1])

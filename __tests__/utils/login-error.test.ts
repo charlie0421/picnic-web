@@ -34,7 +34,7 @@ describe('login error reasons', () => {
   });
 
   it('every language has every text', () => {
-    const keys = ['title', 'exchange', 'cancelled_title', 'cancelled', 'check', 'signed_in', 'retry', 'reset_title', 'reset_text', 'reset_button', 'resetting', 'code'].map((key) => `login_failed_${key}`);
+    const keys = ['title', 'exchange', 'cancelled_title', 'cancelled', 'check', 'signed_in', 'retry', 'reset_title', 'reset_text', 'reset_button', 'code'].map((key) => `login_failed_${key}`);
     const english = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'public/locales/en.json'), 'utf8'));
     for (const language of SUPPORTED_LANGUAGES) {
       const texts = JSON.parse(fs.readFileSync(path.join(process.cwd(), `public/locales/${language}.json`), 'utf8'));

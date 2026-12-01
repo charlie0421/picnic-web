@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import LanguageSelector from '@/components/layouts/LanguageSelector';
@@ -19,25 +19,6 @@ const TEXT = {
   check_failed: { title: 'login_failed_title', body: 'login_failed_check' },
 } as const;
 
-const RESET_LIMIT_MS = 5000;
-
-/**
- * 이 브라우저에 남은 로그인 정보를 지운다. 서버가 두 범위의 쿠키를 만료시키고 세션을 끝낸다.
- * 서버에 닿지 못해도 브라우저가 지울 수 있는 것은 지운다.
- */
-async function resetLogin(): Promise<void> {
-  const limit = new AbortController();
-  const timer = setTimeout(() => limit.abort(), RESET_LIMIT_MS);
-  try {
-    await fetch('/api/auth/logout', { method: 'POST', headers: { accept: 'application/json' }, credentials: 'same-origin', signal: limit.signal });
-  } catch {
-    // 아래에서 브라우저가 지운다
-  } finally {
-    clearTimeout(timer);
-  }
-  clearBrowserAuthState();
-}
-
 /** 이 화면을 연 뒤에 (다른 탭에서) 끝난 로그인이 있는가. 열 때부터 있던 것은 지우려는 대상이다. */
 function loggedInSince(tokenAtOpen: string | null): boolean {
   const token = getSupabaseTokenFromCookies();
@@ -49,15 +30,7 @@ export function LoginErrorView() {
   const translationReady = useTranslationReady();
   const { isAuthenticated, isInitialized, isLoading } = useAuth();
   const reason = loginErrorReason(useSearchParams().get('reason'));
-  const [resetting, setResetting] = useState(false);
   const [tokenAtOpen] = useState(getSupabaseTokenFromCookies);
-  const here = useRef(true);
-  useEffect(() => {
-    here.current = true;
-    return () => {
-      here.current = false;
-    };
-  }, []);
 
   // 번역이 준비되기 전의 t() 는 빈 문자열이다
   if (!translationReady) return <LoadingIndicator message='login_loading_text' />;
@@ -66,15 +39,16 @@ export function LoginErrorView() {
   const login = `/${currentLanguage}/login`;
   // 로그인 여부를 알기 전에는 지우기를 보이지 않는다. 유효한 세션을 지우게 된다.
   const canReset = isInitialized && !isLoading && !isAuthenticated;
-  const onReset = async () => {
+  // 확인과 지우기 사이에 기다림이 없다. 서버에 맡기면 그 응답이 다른 탭에서 막 끝난 로그인까지 지울 수 있다.
+  // 지금 쓰는 로그인 쿠키는 모두 브라우저가 지울 수 있다(HttpOnly 가 아니다).
+  const onReset = () => {
     if (loggedInSince(tokenAtOpen)) {
       window.location.reload();
       return;
     }
-    setResetting(true);
-    await resetLogin();
-    // 새 문서로 연다. 지운 로그인 상태를 기억하는 화면을 남기지 않는다. 그사이 떠난 방문자는 옮기지 않는다.
-    if (here.current) window.location.assign(login);
+    clearBrowserAuthState();
+    // 새 문서로 연다. 지운 로그인 상태를 기억하는 화면을 남기지 않는다.
+    window.location.assign(login);
   };
 
   return (
@@ -91,24 +65,22 @@ export function LoginErrorView() {
             <h1 className='text-xl font-semibold text-gray-900 mb-4'>{t(TEXT[reason].title)}</h1>
             <p className='text-gray-600 mb-6'>{t(isAuthenticated ? 'login_failed_signed_in' : TEXT[reason].body)}</p>
           </div>
-          {!resetting && (
-            <div className='space-y-3'>
-              {!isAuthenticated && (
-                <Link href={login} prefetch={false} className='block w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors'>
-                  {t('login_failed_retry')}
-                </Link>
-              )}
-              <Link href={home} prefetch={false} className='block w-full px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors'>
-                {t('login_home_button')}
+          <div className='space-y-3'>
+            {!isAuthenticated && (
+              <Link href={login} prefetch={false} className='block w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors'>
+                {t('login_failed_retry')}
               </Link>
-            </div>
-          )}
-          {(resetting || canReset) && (
+            )}
+            <Link href={home} prefetch={false} className='block w-full px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors'>
+              {t('login_home_button')}
+            </Link>
+          </div>
+          {canReset && (
             <div className='mt-8'>
               <p className='text-gray-800 font-semibold'>{t('login_failed_reset_title')}</p>
               <p className='text-gray-600 text-sm mb-4'>{t('login_failed_reset_text')}</p>
-              <button type='button' onClick={onReset} disabled={resetting} className='font-semibold text-blue-600 hover:underline'>
-                {t(resetting ? 'login_failed_resetting' : 'login_failed_reset_button')}
+              <button type='button' onClick={onReset} className='font-semibold text-blue-600 hover:underline'>
+                {t('login_failed_reset_button')}
               </button>
             </div>
           )}

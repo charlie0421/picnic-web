@@ -28,9 +28,11 @@ afterEach(() => {
 describe('the return guard after a login', () => {
   it.each([
     ['/ko/login', true], ['/ko/login/', true], ['/login', true], ['/auth/loading', true], ['/ko', true],
+    ['/ko/login?returnTo=%2Fko%2Fmypage', true], ['/ko/login?error=auth_exchange_failed', false], ['/login?error=server_error&returnTo=%2Fko%2Fmypage', false],
     ['/ko/login/error', false], ['/login/error', false], ['/ko/vote', false],
-  ])('%s: moves %s', (pathname, moves) => {
-    vi.stubGlobal('location', { pathname, search: '', hostname: 'www.picnic.fan', origin: 'https://www.picnic.fan', href: `https://www.picnic.fan${pathname}`, replace: mocks.replace });
+  ])('%s: moves %s', (address, moves) => {
+    const { pathname, search } = new URL(address, 'https://www.picnic.fan');
+    vi.stubGlobal('location', { pathname, search, hostname: 'www.picnic.fan', origin: 'https://www.picnic.fan', href: `https://www.picnic.fan${address}`, replace: mocks.replace });
     render(<AuthProvider><p /></AuthProvider>);
     expect(mocks.replace.mock.calls.length > 0).toBe(moves);
     expect(localStorage.getItem('auth_return_url') === null).toBe(moves);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ params: new URLSearchParams(), ready: true, authenticated: false, initialized: true, loading: false, token: null as string | null, clear: vi.fn(), assign: vi.fn(), reload: vi.fn(), order: [] as string[] }));
@@ -35,7 +35,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -84,76 +83,29 @@ describe('login error screen', () => {
     expect(screen.getByText('[login_home_button]')).toBeTruthy();
   });
 
-  it('keeps a login that another tab completed after this screen was opened', async () => {
-    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
+  it('keeps a login that another tab completed after this screen was opened', () => {
     open('reason=exchange_failed');
     mocks.token = 'new-login';
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
-    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('[login_failed_reset_button]'));
     expect(mocks.order).toEqual([]);
     expect(mocks.reload).toHaveBeenCalledTimes(1);
   });
 
-  it.each([['expired before', null, 'expired'], ['was there when the screen was opened', 'broken', 'broken']])('clears a login that %s', async (_label, before, now) => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+  it.each([['expired before', null, 'expired'], ['was there when the screen was opened', 'broken', 'broken']])('clears a login that %s', (_label, before, now) => {
     mocks.token = before;
     open('reason=exchange_failed');
     mocks.token = now;
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
+    fireEvent.click(screen.getByText('[login_failed_reset_button]'));
     expect(mocks.reload).not.toHaveBeenCalled();
     expect(mocks.order).toEqual(['cleared', 'open /ja/login']);
   });
 
-  it('offers nothing else while the login is being cleared', async () => {
-    let answer: (response: Response) => void = () => {};
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
-    open();
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
-    expect(screen.queryByText('[login_failed_retry]')).toBeNull();
-    expect(screen.queryByText('[login_home_button]')).toBeNull();
-    await act(async () => { answer(new Response('{}', { status: 200 })); });
-    expect(mocks.order).toEqual(['cleared', 'open /ja/login']);
-  });
-
-  it('does not move a visitor who has left the screen', async () => {
-    let answer: (response: Response) => void = () => {};
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
-    const { unmount } = open();
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
-    unmount();
-    await act(async () => { answer(new Response('{}', { status: 200 })); });
-    expect(mocks.order).toEqual(['cleared']);
-  });
-
-  it('clears the login on the server, then in the browser, then opens the login page', async () => {
-    const fetchMock = vi.fn(async () => { mocks.order.push('server'); return new Response('{}', { status: 200 }); });
+  it('clears this browser in one step, without a request that could end after a login in another tab', () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     open('reason=exchange_failed');
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
-    expect(fetchMock).toHaveBeenCalledWith('/api/auth/logout', expect.objectContaining({ method: 'POST', credentials: 'same-origin' }));
-    expect(mocks.order).toEqual(['server', 'cleared', 'open /ja/login']);
-  });
-
-  it.each([['fails', async () => { throw new TypeError('offline'); }], ['answers with an error', async () => new Response('{}', { status: 500 })]])('clears the browser even when the server %s', async (_label, answer) => {
-    vi.stubGlobal('fetch', vi.fn(answer));
-    open();
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
+    fireEvent.click(screen.getByText('[login_failed_reset_button]')); // 기다림 없이 끝난다
     expect(mocks.order).toEqual(['cleared', 'open /ja/login']);
-  });
-
-  it('does not wait for a server that never answers, and cannot be pressed twice', async () => {
-    vi.useFakeTimers();
-    const fetchMock = vi.fn((_url: string, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))));
-    vi.stubGlobal('fetch', fetchMock);
-    open();
-    await act(async () => { fireEvent.click(screen.getByText('[login_failed_reset_button]')); });
-    const pressed = screen.getByText('[login_failed_resetting]') as HTMLButtonElement;
-    expect(pressed.disabled).toBe(true);
-    fireEvent.click(pressed);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(mocks.order).toEqual([]);
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(mocks.order).toEqual(['cleared', 'open /ja/login']);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

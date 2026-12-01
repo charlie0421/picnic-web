@@ -14,7 +14,8 @@ export function useAuthRedirect(
   const searchParams = useSearchParams();
 
   useEffect(() => {
-    if (mounted && isAuthenticated && envCheckFailed === false) {
+    // 오류와 함께 왔으면 실패 화면으로 간다(useOAuthError)
+    if (mounted && isAuthenticated && envCheckFailed === false && !searchParams.has('error')) {
       debugLog('이미 인증된 사용자 - 즉시 리디렉트');
       const returnTo = searchParams.get('returnTo');
       const targetUrl = handlePostLoginRedirect(returnTo || undefined);
