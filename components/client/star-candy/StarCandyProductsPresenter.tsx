@@ -218,28 +218,19 @@ export function StarCandyProductsPresenter({
         <p className='text-gray-600'>{t('star_candy_recharge_description')}</p>
       </div>
 
-      {user && showHostedCheckout && (
-        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
-          resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
-          productPreview={hostedProductPreview}
-          onClose={() => {
-            closePortOneHostedCheckout();
-            setPortOneResumeOrderId(null);
-            requestAnimationFrame(() => pageHeading.current?.focus());
-          }} />
-      )}
-      <div hidden={showHostedCheckout}>
+      <fieldset disabled={showHostedCheckout} className="min-w-0">
         <PaymentMethodSelector
           onMethodChange={handlePaymentMethodChange}
           className="mb-8"
         />
-      </div>
+      </fieldset>
 
-      <div hidden={showHostedCheckout} className={showHostedCheckout ? 'hidden' : 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'}>
+      <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'>
         {getSortedProducts(products).map((product, index) => {
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
           const isProcessing = processingProductId === product.id;
+          const purchaseDisabled = isProcessing || !purchaseEnabled || showHostedCheckout;
 
           return (
             <motion.div
@@ -305,10 +296,10 @@ export function StarCandyProductsPresenter({
 
                 <button
                   onClick={() => handlePurchase(product)}
-                  disabled={isProcessing || !purchaseEnabled}
+                  disabled={purchaseDisabled}
                   className={`
                     w-full py-3 font-medium rounded-lg transition-colors
-                    ${isProcessing || !purchaseEnabled
+                    ${purchaseDisabled
                       ? 'bg-gray-400 text-white cursor-not-allowed'
                       : 'bg-primary text-white hover:bg-primary/90'
                     }
@@ -337,13 +328,24 @@ export function StarCandyProductsPresenter({
                     t('star_candy_purchase')
                   )}
                 </button>
-                {portOneTestAvailable && <button type="button" className="mt-3 w-full rounded-lg border py-2"
+                {portOneTestAvailable && <button type="button" disabled={showHostedCheckout} className="mt-3 w-full rounded-lg border py-2"
                   onClick={() => setPortOneSelection({actor:user.id, product:product.id})}>포트원 관리자 테스트</button>}
               </div>
             </motion.div>
           );
         })}
       </div>
+
+      {user && showHostedCheckout && (
+        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
+          resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
+          productPreview={hostedProductPreview}
+          onClose={() => {
+            closePortOneHostedCheckout();
+            setPortOneResumeOrderId(null);
+            requestAnimationFrame(() => pageHeading.current?.focus({ preventScroll: true }));
+          }} />
+      )}
 
       <div className='mt-8 bg-gray-50 rounded-lg p-6'>
         <h3 className='font-medium mb-2 text-gray-900'>{t('star_candy_notice_title')}</h3>

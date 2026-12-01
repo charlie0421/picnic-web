@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useSWRConfig } from 'swr';
+import { Dialog } from '@/components/ui/Dialog';
 import { WALLET_SUMMARY_KEY } from '@/hooks/useWalletSummary';
 import { portOneService } from '@/lib/payment/portone';
 import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUnavailable, lookupHosted, readHostedCheckout,
@@ -66,7 +67,9 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   });
   const [attempt, setAttempt] = useState<HostedAttempt | null>(restored.attempt);
   const [consent, setConsent] = useState(false);
+  const [consentOpen, setConsentOpen] = useState(!restored.attempt?.launched);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [failed, setFailed] = useState(restored.failed);
   const [unavailable, setUnavailable] = useState(false);
   const [outcome, setOutcome] = useState<HostedState | null>(null);
@@ -83,7 +86,8 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   const quote = related && (sameProduct || attempt?.launched) ? attempt?.quote : undefined;
   const orderId = resumeOrderId ?? quote?.orderId ?? null;
   const granted = outcome === 'GRANTED';
-  const pending = outcome === 'PENDING';
+  const checkingCredit = confirming || outcome === 'PENDING';
+  const checkingLabel = ko ? '충전 확인 중' : t('label_payment_pending');
   const waiting = waitingForStatus(outcome);
   // Launch only while nothing is recorded for this order. Any recorded outcome is reported, never relaunched.
   const canPay = Boolean(canLaunch && quote && productId && sameProduct
@@ -93,20 +97,31 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   // It always comes from the canonical server checkout. Never a new order, a saved price or a stored token.
   const canReopen = Boolean(canLaunch && resumeOrderId && outcome === 'NOT_SUBMITTED');
   const canStart = canLaunch && !quote && !resumeOrderId && productId && !granted && outcome !== 'REFUNDED';
+  const showConsent = Boolean(consentOpen && canStart && productPreview);
+  const revealCheckout = !showConsent && (!busy || checkingCredit);
   const summary = quote ? (sameProduct ? quote : null) : canStart ? productPreview : null;
-  const status = granted ? t('payment_success') : pending ? t('label_payment_pending') : outcome && statusLabel(outcome, ko);
+  const status = granted ? t('payment_success') : checkingCredit ? checkingLabel
+    : (outcome && statusLabel(outcome, ko)) || (busy ? t('processing') : null);
 
   useEffect(() => {
     mounted.current = true;
-    heading.current?.focus();
     return () => { mounted.current = false; };
   }, []);
 
   useEffect(() => {
+    if (!showConsent) heading.current?.focus({ preventScroll: true });
+  }, [showConsent]);
+
+  useEffect(() => {
+    if (revealCheckout) heading.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [revealCheckout]);
+
+  useEffect(() => {
     // Keep keyboard focus in the checkout when the current step removes its focused control.
     // Leave focus alone when the customer or the PG window has already moved it elsewhere.
-    if (focusedControl.current && !focusedControl.current.isConnected && document.activeElement === document.body) {
-      heading.current?.focus({ preventScroll: true });
+    if (focusedControl.current && !focusedControl.current.isConnected) {
+      focusedControl.current = null;
+      if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
     }
   });
 
@@ -124,9 +139,13 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
     if (inFlight.current) return;
     actionRevision.current += 1;
     inFlight.current = true; setBusy(true); setFailed(false); setUnavailable(false);
+    setConsentOpen(false);
     try { await action(); }
     catch (error) { if (mounted.current) { if (error instanceof HostedUnavailable) setUnavailable(true); else setFailed(true); } }
-    finally { inFlight.current = false; if (mounted.current) setBusy(false); }
+    finally {
+      inFlight.current = false;
+      if (mounted.current) { setBusy(false); setConfirming(false); }
+    }
   }
 
   const settle = useCallback((state: HostedState) => {
@@ -233,6 +252,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
     setOutcome(null);
     const response: unknown = await window.PortOne.requestPayment(request);
     const result = readHostedResponse(response, entry.sdk.paymentId);
+    if (mounted.current && result.kind === 'CONFIRM') setConfirming(true);
     // The token stays in memory and goes only to the server in a POST body.
     const state = result.kind === 'CONFIRM'
       ? await confirmHosted(launchQuote.orderId, { paymentId: entry.sdk.paymentId, txId: result.txId, paymentToken: result.paymentToken,
@@ -259,6 +279,44 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
     });
   }
 
+  const orderSummary = summary && (
+    <dl aria-live="polite" aria-atomic="true" className="space-y-3 rounded-2xl border border-violet-100 bg-violet-50/70 p-4 sm:p-5">
+      <div>
+        <dt className="text-xs font-medium text-gray-600">{ko ? '구매 상품' : 'Product'}</dt>
+        <dd className="mt-1 break-words text-base font-semibold text-gray-900">{summary.name}</dd>
+      </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-violet-100 pt-3">
+        <dt className="text-sm font-medium text-gray-700">{ko ? '결제 금액' : 'Total'}</dt>
+        <dd className="text-xl font-bold tabular-nums text-gray-950 sm:text-2xl">
+          {summary.amount.toLocaleString(ko ? 'ko-KR' : 'en-US')}{ko ? '원' : ' KRW'}
+        </dd>
+      </div>
+    </dl>
+  );
+
+  if (showConsent) {
+    return (
+      <Dialog isOpen onClose={() => { if (!inFlight.current) onClose(); }}
+        title={ko ? '별사탕 결제 동의' : 'Star candy payment consent'} size="md" contentClassName="overflow-y-auto">
+        <Dialog.Content className="space-y-4">
+          {orderSummary}
+          <form onSubmit={start} className="space-y-4">
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-gray-200 p-3 text-sm leading-5 text-gray-700">
+              <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)}
+                disabled={busy} className="mt-0.5 h-4 w-4 shrink-0 accent-violet-700 focus-visible:ring-2 focus-visible:ring-violet-600" />
+              {t('payment_terms_notice')}
+            </label>
+            <button type="submit" disabled={!policy || !consent || busy || restored.failed}
+              className={PRIMARY_BUTTON}>
+              {t('confirm_payment')}
+            </button>
+          </form>
+          {(restored.failed || !policy) && <p role="alert" className="text-sm text-red-700">{t('payment_error_occurred')}</p>}
+        </Dialog.Content>
+      </Dialog>
+    );
+  }
+
   return (
     <section aria-labelledby={headingId} onFocus={event => { focusedControl.current = event.target; }}
       className="mx-auto w-full max-w-xl space-y-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
@@ -271,43 +329,23 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
           {ko ? '상품 목록으로' : 'Back to products'}
         </button>
       </div>
-      <div className="space-y-4" aria-busy={busy}>
-        {summary && (
-          <dl aria-live="polite" aria-atomic="true" className="space-y-3 rounded-2xl border border-violet-100 bg-violet-50/70 p-4 sm:p-5">
-            <div>
-              <dt className="text-xs font-medium text-gray-600">{ko ? '구매 상품' : 'Product'}</dt>
-              <dd className="mt-1 break-words text-base font-semibold text-gray-900">{summary.name}</dd>
-            </div>
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-violet-100 pt-3">
-              <dt className="text-sm font-medium text-gray-700">{ko ? '결제 금액' : 'Total'}</dt>
-              <dd className="text-xl font-bold tabular-nums text-gray-950 sm:text-2xl">
-                {summary.amount.toLocaleString(ko ? 'ko-KR' : 'en-US')}{ko ? '원' : ' KRW'}
-              </dd>
-            </div>
-          </dl>
-        )}
+      <div className="space-y-4">
+        {orderSummary}
         <p role="status" className={status
           ? `rounded-xl border px-4 py-3 text-sm font-medium leading-6 ${granted
             ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
             : 'border-gray-200 bg-gray-50 text-gray-800'}`
           : 'sr-only'}>{status}</p>
+        {checkingCredit && <progress aria-label={checkingLabel} className="block h-2 w-full accent-violet-700" />}
         {quote && !sameProduct && !status && (
           <p className="text-sm leading-6 text-gray-700">
             {ko ? '앞서 시작한 주문의 결제 상태를 확인해 주세요.' : 'Check the payment status of the order you started earlier.'}
           </p>
         )}
-        {canStart && productPreview && (
-          <form onSubmit={start} className="space-y-4">
-            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-gray-200 p-3 text-sm leading-5 text-gray-700">
-              <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)}
-                disabled={busy} className="mt-0.5 h-4 w-4 shrink-0 accent-violet-700 focus-visible:ring-2 focus-visible:ring-violet-600" />
-              {t('payment_terms_notice')}
-            </label>
-            <button type="submit" disabled={!policy || !consent || busy || restored.failed}
-              className={PRIMARY_BUTTON}>
-              {busy ? t('processing') : t('confirm_payment')}
-            </button>
-          </form>
+        {canStart && productPreview && !restored.failed && !busy && (
+          <button type="button" onClick={() => { setConsent(false); setConsentOpen(true); }} className={PRIMARY_BUTTON}>
+            {ko ? '다시 결제하기' : 'Try payment again'}
+          </button>
         )}
         {(canPay || canReopen) && buyerNeeded && (
           <fieldset className="space-y-2 text-sm">
