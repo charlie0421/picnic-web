@@ -1,10 +1,12 @@
 // @vitest-environment node
 import fs from 'fs';
 import path from 'path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { SUPPORTED_LANGUAGES } from '@/config/settings';
 import { getLanguageTag } from '@/app/[lang]/utils/metadata-utils';
 
+// The addresses are read when the modules load. Another value in the shell must not decide the result.
+vi.hoisted(() => { vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://www.picnic.fan'); });
 vi.mock('@/lib/i18n/server', () => ({ getTranslations: async () => (key: string) => key }));
 vi.mock('@/components/charts/ChartDashboard', () => ({ default: () => null }));
 vi.mock('@/components/charts/FandomExplorer', () => ({ default: () => null }));
@@ -15,6 +17,7 @@ import { generateMetadata as business } from '@/app/(business)/[lang]/charts/bus
 import { generateMetadata as artists } from '@/app/(business)/[lang]/charts/artists/page';
 
 const SITE = 'https://www.picnic.fan';
+afterAll(() => { vi.unstubAllEnvs(); });
 const params = (lang: string) => ({ params: Promise.resolve({ lang }) });
 
 describe('the chart pages name an address that this site answers', () => {

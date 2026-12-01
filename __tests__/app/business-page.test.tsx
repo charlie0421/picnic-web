@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import fs from 'node:fs';
@@ -6,6 +6,9 @@ import path from 'node:path';
 import { SUPPORTED_LANGUAGES } from '@/config/settings';
 import { businessCopyKeys, type BusinessCopy } from '@/lib/charts/business-copy';
 
+// The addresses are read when the modules load. Another value in the shell must not decide the result.
+vi.hoisted(() => { vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://www.picnic.fan'); });
+afterAll(() => { vi.unstubAllEnvs(); });
 vi.mock('@/app/shell', () => ({ inter: { className: 'font-inter' } }));
 vi.mock('next/navigation', () => ({ notFound: () => { throw new Error('not-found'); } }));
 vi.mock('@/lib/i18n/server', () => ({
