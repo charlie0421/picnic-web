@@ -20,7 +20,7 @@ const Footer: React.FC = () => {
       address:
         '사업장주소지: 경기도 고양시 덕양구 고양대로 1415, 씨1213-1호(창조혁신캠퍼스성사)',
       contact:
-        '전화번호: 070-8058-9950 | 통신판매업번호: 제2024-성남수정-0657호',
+        '전화번호: 070-8058-9950 | 통신판매업번호: 제 2026-고양덕양구-2936 호',
       copyright: '© 2024 IconCasting Inc. All rights reserved.',
       privacyPolicy: '개인정보처리방침',
       termsOfService: '이용약관',
@@ -31,7 +31,7 @@ const Footer: React.FC = () => {
       address:
         'Address: C1213-1, 1415 Goyang-daero, Deogyang-gu, Goyang-si, Gyeonggi-do, Korea',
       contact:
-        'Phone: 070-8058-9950 | E-commerce Registration No: 2024-Seongnam-Sujeong-0657',
+        'Phone: 070-8058-9950 | E-commerce Registration No: 2026-Goyang-Deogyang-gu-2936',
       copyright: '© 2024 IconCasting Inc. All rights reserved.',
       privacyPolicy: 'Privacy Policy',
       termsOfService: 'Terms of Service',
