@@ -31,6 +31,8 @@ vi.mock('@/lib/payment/portone', () => ({ portOneService: { initialize: mocks.in
 // The real location detection runs (Korean browser language). A mocked ip-detection with importOriginal would keep
 // the first test's availability flags across vi.resetModules, because mocked modules stay cached.
 
+const reviewAction = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/payment/portone-hosted/review-window', () => ({ openReviewWindow: reviewAction }));
 const products = [{ id: 'STAR_100', star_candy: 100, web_price_krw: 1000, web_price_usd: 1, product_name: 'Star 100',
   web_bonus_amount: 0, web_description: null, web_display_order: 1 }] as any[];
 const future = () => new Date(Date.now() + 600_000).toISOString();
@@ -96,6 +98,27 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); delete (window as any).PortOne; });
 
 describe('star-candy PortOne administrator trial', () => {
+  it('opens only the TEST window for the named ordinary reviewer and discards the provider result', async () => {
+    enableHosted();
+    const calls = server();
+    mocks.auth.userProfile = { is_admin: false, is_super_admin: false };
+    const { StarCandyProductsPresenter } = await import('@/components/client/star-candy/StarCandyProductsPresenter');
+    reviewAction.mockResolvedValue({ storeId:'test-store', channelKey:'channel-key-test', paymentId:'web_r_' + ORDER.replaceAll('-', ''),
+      totalAmount:1000, orderName:'Star 100' });
+    const sdkRequest = vi.fn().mockResolvedValue({ paymentToken:'must-not-confirm', txId:'tx' });
+    window.PortOne = { requestPayment: sdkRequest };
+    render(<StarCandyProductsPresenter products={products} error={null} reviewerId={mocks.auth.user!.id} />);
+    fireEvent.click(screen.getByRole('button', { name:'star_candy_purchase' }));
+    const consent = await screen.findByRole('dialog');
+    fireEvent.click(within(consent).getByRole('checkbox'));
+    fireEvent.click(within(consent).getByRole('button', { name:'TEST 결제창 열기' }));
+    await waitFor(() => expect(sdkRequest).toHaveBeenCalledTimes(1));
+    expect(reviewAction).toHaveBeenCalledWith('STAR_100',1000);
+    expect(sdkRequest.mock.calls[0][0]).toMatchObject({ payMethod:'CARD', currency:'KRW', totalAmount:1000,
+      redirectUrl:window.location.origin + '/portone-return.html?lang=ko' });
+    expect(calls).toEqual([]);
+  });
+
   it('keeps the button disabled and PortOne hidden by default', async () => {
     mocks.auth.userProfile = { is_admin: false };
     server();

@@ -87,6 +87,16 @@ describe('PortOne hosted order HTTP boundary', () => {
     expect((await createPortOneHostedOrderHandler(action)(request(body, {}, action), params)).status).toBe(409);
     expect(mocks.deps).not.toHaveBeenCalled();
   });
+  it('keeps the review account out of checkout and confirmation even with a stale admin flag', async () => {
+    vi.stubEnv('PORTONE_REVIEWER_USER_ID', USER);
+    try {
+      for (const [action, payload] of [['checkout', '{}'], ['confirm', CONFIRM]] as const) {
+        expect((await createPortOneHostedOrderHandler(action)(request(payload, {}, action), params)).status).toBe(409);
+      }
+      expect(mocks.deps).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('allows a plain admin to submit a confirmation in administrator-only mode', async () => {
     mocks.profile.mockResolvedValue({ data: { is_admin: true, is_super_admin: false }, error: null });
     expect((await createPortOneHostedOrderHandler('confirm')(request(CONFIRM, {}, 'confirm'), params)).status).toBe(200);
