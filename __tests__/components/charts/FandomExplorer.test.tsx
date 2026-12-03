@@ -52,8 +52,8 @@ it.each(cases)('names the combined country and shows votes only to a company ($l
     const other = copy.kpop_dashboard.otherCountries;
     expect(other).toBeTruthy();
     expect(screen.getByRole('option', { name: other })).toHaveValue('OTHER');
-    // Option, market row and the legend of the map.
-    expect(screen.getAllByText(other)).toHaveLength(3);
+    // The filter option and the voting market row.
+    expect(screen.getAllByText(other)).toHaveLength(2);
     const votes = screen.queryAllByText(copy.kpop_dashboard.votes);
     if (company) {
         // Metric card and table column, with the daily amount.
@@ -113,5 +113,6 @@ it('shows the investor preview without the activity history, like the public pag
     render(<FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={true} />);
     await screen.findByRole('heading', { name: en.kpop_fandom.marketValue });
     expect(screen.queryByRole('heading', { name: en.kpop_fandom.history })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Ad viewing markets' })).toBeNull();
     search = new URLSearchParams();
 });

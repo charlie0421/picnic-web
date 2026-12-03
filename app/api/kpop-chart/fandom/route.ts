@@ -68,7 +68,7 @@ export async function GET(request: NextRequest) {
             return NextResponse.json(parseFandomReport({ status: 'ready', campaigns: raw }).campaigns, {
                 headers,
             });
-        const result = parseFandomReport(raw, params.filters.scope),
+        const result = parseFandomReport(raw, params.filters.scope, params.filters.country),
             f = params.filters;
         if (result.subject && (result.subject.id !== String(f.id) || result.subject.entity !== f.entity))
             throw new Error('Mismatched target');

@@ -252,37 +252,10 @@
 .grid > :last-child:nth-child(odd) {
     grid-column: 1 / -1;
 }
-.series,
-.map {
+.series {
     width: 100%;
     height: auto;
     margin: 10px 0;
-}
-.map {
-    background: #f8f8fb;
-    border-radius: 8px;
-}
-.bars div {
-    display: grid;
-    grid-template-columns: minmax(80px, 35%) 1fr;
-    font-size: 13px;
-    gap: 8px;
-    margin: 6px 0;
-}
-.bars dd {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-}
-.bars i {
-    height: 6px;
-    border-radius: 3px;
-    background: #967dca;
-    flex-shrink: 1;
-}
-.bars span {
-    white-space: nowrap;
 }
 .card summary {
     cursor: pointer;
