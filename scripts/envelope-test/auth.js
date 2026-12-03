@@ -22,12 +22,12 @@ async function main() {
   const upstreamCalls = [];
   const decodeFailures = [];
   let next;
-  // Return empty public data for prerendering; only signup produces the hostile error.
+  // Return empty public data for prerendering; only the PKCE exchange produces the hostile error.
   const upstream = http.createServer((req, res) => {
     upstreamCalls.push(req.url);
     req.resume();
     res.setHeader('content-type', 'application/json');
-    if (req.url.startsWith('/auth/v1/signup')) {
+    if (req.url.startsWith('/auth/v1/token?grant_type=pkce')) {
       res.writeHead(400);
       res.end(JSON.stringify({ code: 'unexpected_failure', msg: CANARIES.join(' ') }));
     } else {
@@ -97,10 +97,14 @@ async function main() {
     }
     await request('register rejected signup', '/api/auth/register', JSON.stringify({
       email: CANARIES[1], password: CANARIES[2],
-    }), 400);
-    assert.ok(upstreamCalls.some((url) => url.startsWith('/auth/v1/signup')), 'real Supabase client must reach the local signup fixture');
+    }), 403);
+    assert.ok(!upstreamCalls.some((url) => url.startsWith('/auth/v1/signup')), 'public signup must stop at the web boundary');
+    await request('PKCE exchange refused', '/api/auth/exchange-code', JSON.stringify({ code: CANARIES[0] }), 400, {
+      cookie: 'sb-localhost-auth-token-code-verifier=fixture-only-verifier',
+    });
+    assert.ok(upstreamCalls.some((url) => url.startsWith('/auth/v1/token?grant_type=pkce')), 'real client must reach the exchange fixture');
     // 잘못된 JSON 은 400 이고 오류로 남기지 않는다(#75). Google 은 GET 만 남아 POST 가 405 다.
-    for (const route of ['register', 'apple', 'exchange-code', 'kakao']) {
+    for (const route of ['apple', 'exchange-code', 'kakao']) {
       await request(`${route} malformed JSON`, `/api/auth/${route}`, CANARIES.join(' '), 400);
     }
     await request('google POST removed', '/api/auth/google', CANARIES.join(' '), 405);
@@ -119,7 +123,7 @@ async function main() {
     }
     const events = () => envelopes.flatMap((envelope) => envelope.items)
       .filter((item) => item.header.type === 'event').map((item) => item.payload);
-    // 남는 오류는 signup 거절(unexpected_failure) 하나다.
+    // 남는 오류는 PKCE 교환 거절(unexpected_failure) 하나다.
     await waitFor(() => events().length >= 1, 30_000, 'auth error events delivered after responses');
     await sleep(1500);
     assert.equal(events().length, 1, 'anonymous requests must not add error events');
@@ -131,7 +135,7 @@ async function main() {
       assert.ok(!stdout.includes(canary), `server output leaked ${canary}`);
     }
     assert.ok(events().every((event) => event.fingerprint?.some((part) => part.startsWith('auth.'))), 'each error needs an auth event fingerprint');
-    assert.ok(events().some((event) => event.fingerprint?.some((part) => part.startsWith('auth.register.'))), 'signup rejection must produce an auth register event');
+    assert.ok(events().some((event) => event.fingerprint?.some((part) => part.startsWith('auth.exchange_code.'))), 'exchange rejection must produce an auth exchange event');
     const report = { statuses: responses.map(({ label, status }) => ({ label, status })), eventCount: events().length, canaryLeaks: 0 };
     const outDir = path.join(ROOT, '.next-envtest/auth-envelope-test');
     fs.mkdirSync(outDir, { recursive: true });

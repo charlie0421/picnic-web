@@ -76,39 +76,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('register', () => {
-  const signupWith = (error: unknown) =>
-    mocks.signUp.mockResolvedValue({ data: { user: null, session: null }, error });
-  const registration = () => post('/api/auth/register', { email: 'a@example.invalid', password: 'x' });
-
-  it.each([
-    ['중복 가입', new AuthApiError('User already registered', 422, 'user_already_exists')],
-    ['약한 비밀번호', new AuthApiError('weak', 422, 'weak_password')],
-    ['요청 rate limit', new AuthApiError('slow', 429, 'over_request_rate_limit')],
-  ])('%s 는 400 과 WARN', async (_label, error) => {
-    signupWith(error);
-    const response = await register(registration());
-    expect(response.status).toBe(400);
-    expect(levelOf('auth.register.signup.failed')).toBe('warn');
-  });
-
-  it.each([
-    ['이메일 발송 한도', new AuthApiError('limit', 429, 'over_email_send_rate_limit')],
-    ['가입 비활성화', new AuthApiError('disabled', 422, 'signup_disabled')],
-    ['공급자 5xx', new AuthApiError('down', 500, 'unexpected_failure')],
-    ['네트워크 오류', new AuthRetryableFetchError('fetch failed', 0)],
-  ])('%s 는 ERROR 로 남긴다', async (_label, error) => {
-    signupWith(error);
-    const response = await register(registration());
-    expect(response.status).toBe(400);
-    expect(levelOf('auth.register.signup.failed')).toBe('error');
-  });
-
-  it('JSON 이 아닌 본문은 400 이고 오류로 남기지 않는다', async () => {
-    const response = await register(post('/api/auth/register', '{not json'));
-    expect(response.status).toBe(400);
-    expect(levelOf('auth.register.failed')).toBe('none');
+describe('email registration', () => {
+  it('rejects public signup before reading credentials or contacting Supabase', async () => {
+    const response = await register(post('/api/auth/register', { email: 'member@example.invalid', password: 'test-password' }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_SIGNUP_DISABLED' });
     expect(mocks.signUp).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
   });
 });
 
