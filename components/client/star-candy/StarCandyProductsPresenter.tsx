@@ -23,6 +23,7 @@ import {
 } from './star-candy-utils';
 import { usePaymentPolling } from './usePaymentPolling';
 import { usePaymentHandlers } from './usePaymentHandlers';
+import { PortOneReviewWindow } from './PortOneReviewWindow';
 import { PortOneHostedCheckout } from './PortOneHostedCheckout';
 import styles from './PortOneHostedCheckout.module.css';
 import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
@@ -34,11 +35,13 @@ interface StarCandyProductsPresenterProps {
   products: Products[];
   error: string | null;
   className?: string;
+  reviewerId?: string;
 }
 
 export function StarCandyProductsPresenter({
   products,
   error,
+  reviewerId,
   className
 }: StarCandyProductsPresenterProps) {
   const { t, currentLanguage } = useLanguageStore();
@@ -47,7 +50,8 @@ export function StarCandyProductsPresenter({
   const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && userProfile?.is_admin === true;
   const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
-  const selectedPaymentMethod = hostedCheckoutAllowed ? selectedMethod : 'paypal';
+  const reviewOnly = Boolean(PORTONE_HOSTED_CHECKOUT_ENABLED && user && user.id === reviewerId);
+  const selectedPaymentMethod = reviewOnly ? 'portone' : hostedCheckoutAllowed ? selectedMethod : 'paypal';
   const dialogContext = useDialog();
   const showLoginRequired = dialogContext.showLoginRequired;
   const showDialog = dialogContext.showDialog;
@@ -203,20 +207,22 @@ export function StarCandyProductsPresenter({
         <p className='text-gray-600'>{t('star_candy_recharge_description')}</p>
       </div>
 
-      <fieldset disabled={showHostedCheckout} className="min-w-0">
+      {reviewOnly ? <p className="text-center text-sm text-gray-700">{currentLanguage === 'ko'
+        ? '심사용 계정 · 국내 원화 카드 결제창을 확인할 수 있습니다.'
+        : 'Review account · Open the Korean card payment window in KRW.'}</p> : <fieldset disabled={showHostedCheckout} className="min-w-0">
         <PaymentMethodSelector
           onMethodChange={setSelectedPaymentMethod}
           portOneAllowed={hostedCheckoutAllowed}
           className="mb-8"
         />
-      </fieldset>
+      </fieldset>}
 
       <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'>
         {getSortedProducts(products).map((product, index) => {
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
           const isProcessing = processingProductId === product.id;
-          const purchaseDisabled = isProcessing || !isAdmin || showHostedCheckout;
+          const purchaseDisabled = isProcessing || showHostedCheckout || (reviewOnly ? !(Number(product.web_price_krw) > 0) : !isAdmin);
 
           return (
             <motion.div
@@ -321,8 +327,12 @@ export function StarCandyProductsPresenter({
         })}
       </div>
 
-      {user && showHostedCheckout && (
-        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
+      {reviewOnly && portOneHostedProductId && hostedProductPreview && (
+        <PortOneReviewWindow key={user!.id + portOneHostedProductId} productId={portOneHostedProductId}
+          preview={hostedProductPreview} language={currentLanguage} t={t} onClose={closePortOneHostedCheckout} />
+      )}
+      {user && showHostedCheckout && !(reviewOnly && portOneHostedProductId) && (
+        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed && !reviewOnly}
           resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
           productPreview={hostedProductPreview}
           onClose={() => {

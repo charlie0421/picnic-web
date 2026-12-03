@@ -88,10 +88,19 @@ export async function handlePortOneHostedWebhook(rawBody: string, headers: Heade
   // This manual-confirm flow sends no confirmUrl. A hosted authorization request is always refused, before any ACK.
   if (body.type === 'Transaction.Confirm') return respond({ error: 'WEB_PAYMENT_CONFIRM_REFUSED' }, 409);
   // Without a canonical id and a store there is no environment binding. The existing handler keeps its own checks.
-  if (!PAYMENT_ID.test(paymentId) || !boundedId(data.storeId)) return null;
+  const reviewWindow = /^web_r_[0-9a-f]{32}$/.test(paymentId);
+  if ((!PAYMENT_ID.test(paymentId) && !reviewWindow) || !boundedId(data.storeId)) return null;
   let environment: HostedSigning;
   try { environment = await options.verify(rawBody, headers, data.storeId); }
   catch { return respond({ error: 'WEB_PAYMENT_NOTIFICATION_UNAVAILABLE' }, 503); }
+  if (reviewWindow) {
+    if (environment === null) return respond({ error: 'UNAUTHORIZED' }, 401);
+    // Review windows have no order, confirmation or wallet entry. Unexpected financial events require investigation.
+    if (environment !== 'TEST' || !['Transaction.Ready', 'Transaction.Failed', 'Transaction.Cancelled'].includes(String(body.type))) {
+      return respond({ error: 'REVIEW_WINDOW_EVENT_REFUSED' }, 409);
+    }
+    return respond({ received: true }, 200);
+  }
   if (environment === null) return null;
   if (environment === 'AMBIGUOUS') return respond({ error: 'WEB_PAYMENT_NOTIFICATION_UNAVAILABLE' }, 503);
   const eventType = typeof body.type === 'string' && Object.hasOwn(EVENT_TYPES, body.type) ? EVENT_TYPES[body.type] : null;

@@ -31,7 +31,8 @@ const OPTIONAL_KEYS = ['giftCertificateType'];
 const PAY_METHODS: readonly string[] = ['CARD', 'TRANSFER', 'VIRTUAL_ACCOUNT', 'MOBILE', 'GIFT_CERTIFICATE', 'EASY_PAY'];
 const GIFT_TYPES: readonly string[] = ['BOOKNLIFE', 'SMART_MUNSANG', 'CULTURELAND'];
 const PROVIDER = /^[A-Z][A-Z0-9_]{0,39}$/;
-const CLOSED: HostedChannels = { resolve: () => null, environmentsForStore: () => [] };
+type ConfiguredChannels = HostedChannels & { reviewCard(key: string): HostedChannel | null };
+const CLOSED: ConfiguredChannels = { resolve: () => null, environmentsForStore: () => [], reviewCard: () => null };
 
 /** Server env name of a channel's API secret. The secret never enters the JSON channel list. */
 export function hostedSecretName(credentialRef: string, environment: PortOneEnvironment): string {
@@ -75,7 +76,7 @@ function parseChannel(value: unknown, env: Readonly<Record<string, string | unde
  * Reads hosted channels from PORTONE_HOSTED_CHANNELS (a JSON array) and per-channel secret env names.
  * Unset means unprovisioned. Any invalid entry closes the whole configuration.
  */
-export function readPortOneHostedChannels(env: Readonly<Record<string, string | undefined>> = process.env): HostedChannels {
+export function readPortOneHostedChannels(env: Readonly<Record<string, string | undefined>> = process.env): ConfiguredChannels {
   try {
     const raw = env.PORTONE_HOSTED_CHANNELS;
     if (!raw || raw.length > 16384) return CLOSED;
@@ -91,6 +92,13 @@ export function readPortOneHostedChannels(env: Readonly<Record<string, string | 
     return {
       resolve: key => channels.find(c => c.credentialRef === key.credentialRef && c.environment === key.environment
         && c.bindingVersion === key.bindingVersion && c.checkoutFlow === key.checkoutFlow) ?? null,
+      reviewCard: key => {
+        const matching = channels.filter(c => c.channelKey === key);
+        if (matching.length !== 1) return null;
+        const [c] = matching;
+        return c.environment === 'TEST' && c.acceptsCheckout && c.checkoutFlow === 'PG_HOSTED_V1'
+          && c.payMethod === 'CARD' && c.productType === 'DIGITAL' ? c : null;
+      },
       environmentsForStore: storeId => Array.from(new Set(channels.filter(c => c.store_id === storeId).map(c => c.environment))),
     };
   } catch { return CLOSED; }

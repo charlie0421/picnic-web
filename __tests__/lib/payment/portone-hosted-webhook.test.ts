@@ -24,6 +24,20 @@ function options(environment: 'TEST' | 'LIVE' | null, result: unknown = receipt(
 }
 
 describe('PortOne hosted signed webhook', () => {
+  it('isolates review notifications from legacy capture and wallet recovery', async () => {
+    const id = PAYMENT.replace('web_', 'web_r_').replaceAll('-', '');
+    for (const [type, signature, status] of [
+      ['Transaction.Ready', 'TEST', 200], ['Transaction.Failed', 'TEST', 200],
+      ['Transaction.Confirm', 'TEST', 409], ['Transaction.Paid', 'TEST', 409],
+      ['Transaction.Ready', 'LIVE', 409], ['Transaction.Ready', null, 401],
+    ] as const) {
+      const o = options(signature);
+      expect((await handlePortOneHostedWebhook(body(type, id), headers, o))?.status).toBe(status);
+      expect(o.receive).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+    }
+  });
+
   it('refuses a hosted Transaction.Confirm authorization request before verification or any generic acknowledgement', async () => {
     for (const environment of ['TEST', 'LIVE', null] as const) {
       const o = options(environment);

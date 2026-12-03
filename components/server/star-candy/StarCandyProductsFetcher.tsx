@@ -1,5 +1,6 @@
 'use server';
 
+import { reviewerSession } from '@/lib/payment/portone-hosted/reviewer';
 import { Products } from '@/types/interfaces';
 import createClient from '@/utils/supabase-server-client';
 import { StarCandyProductsPresenter } from '@/components/client/star-candy/StarCandyProductsPresenter';
@@ -45,8 +46,11 @@ export default async function StarCandyProductsFetcherServer({ className }: Star
     }
   }
 
+  // A reviewer lookup failure closes the review window without disabling the normal storefront.
+  const reviewer = await reviewerSession().catch(() => null);
   return (
     <StarCandyProductsPresenter
+      reviewerId={reviewer?.id}
       products={products}
       error={error}
       className={className}
