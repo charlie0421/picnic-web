@@ -106,6 +106,7 @@ function webhook(body: unknown, options: SendOptions = {}) {
 
 beforeEach(() => {
   vi.stubEnv('PORTONE_WEBHOOK_SECRET', SECRET);
+  vi.stubEnv('PORTONE_HOSTED_CHANNELS', '');
   mocks.reconcileTest.mockReset();
   mocks.cancellationTest.mockReset().mockResolvedValue('ACCEPTED');
   mocks.payment = paidPayment();
@@ -128,10 +129,48 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe('unmatched hosted notifications', () => {
+  it.each([
+    { ...paidEvent('web_11111111-1111-4111-8111-111111111111'), type: 'Transaction.Paid' },
+    { ...paidEvent('web_11111111-1111-4111-8111-111111111111'), type: 'Transaction.Cancelled' },
+    { payment_id: 'web_11111111-1111-4111-8111-111111111111', status: 'Cancelled' },
+  ])('keeps web orders retryable after legacy signature validation: %j', async event => {
+    const response = await POST(webhook(event));
+    expect(response.status).toBe(503);
+    expect(mocks.verifyPortOnePayment).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+});
+
 describe('주문 기반 포트원 웹훅', () => {
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost:54321');
+    vi.stubEnv('PORTONE_TEST_CHECKOUT_ENABLED', 'true');
+    vi.stubEnv('PORTONE_TEST_API_SECRET', 'local-fixture');
+    vi.stubEnv('PORTONE_TEST_CHANNEL_CONFIG', JSON.stringify({
+      merchant_id: 'm', store_id: 'store-test', channel_id: 'ch', channel_type: 'TEST',
+      channelKey: 'key', method: 'CARD', credentialRef: 'fixture', bindingVersion: '1',
+    }));
+    vi.stubEnv('VERCEL', '');
+    vi.stubEnv('VERCEL_ENV', '');
+  });
   const id = 'web_00000000-0000-4000-8000-000000000001';
   const cancelled = (paymentId = id) => ({ type: 'Transaction.Cancelled', timestamp: '2026-11-25T00:00:00Z',
     data: { paymentId, storeId: 'store-test', transactionId: 'tx-original', cancellationId: 'cancel-1' } });
+  it.each([
+    ['NEXT_PUBLIC_SUPABASE_URL', 'https://remote-db.example.invalid'],
+    ['VERCEL_ENV', 'preview'],
+    ['VERCEL_ENV', 'production'],
+  ])('reserves unmatched web orders for hosted recovery when %s is %s', async (name, value) => {
+    vi.stubEnv(name, value);
+    for (const event of [paidEvent(id), cancelled()]) {
+      expect((await POST(webhook(event))).status).toBe(503);
+    }
+    expect(mocks.reconcileTest).not.toHaveBeenCalled();
+    expect(mocks.cancellationTest).not.toHaveBeenCalled();
+    expect(mocks.verifyPortOnePayment).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
   it('dispatches signed web cancellation before the legacy paid selector with a raw-body hash', async () => {
     const raw = JSON.stringify(cancelled());
     expect((await POST(webhook(raw))).status).toBe(200);

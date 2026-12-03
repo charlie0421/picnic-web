@@ -1,8 +1,10 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from "./config/settings";
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
-import { STATIC_ASSET_PATH, decideLocaleRoute } from './lib/i18n/locale-routing';
+import { createServerClient } from '@supabase/ssr';
+import { AUTH_CALLBACK_PATH, STATIC_ASSET_PATH, decideLocaleRoute, resolvePreferredLanguage } from './lib/i18n/locale-routing';
+import { chartHostPath } from './lib/charts/contract';
+import { createSessionCookieStore } from './lib/supabase/session-cookies';
 
 function isLoginPath(pathname: string): boolean {
   // /login, /ko/login, /en/login 등
@@ -23,6 +25,36 @@ function buildForwardedRequestHeaders(req: NextRequest): Headers {
 }
 
 export async function middleware(req: NextRequest) {
+  const host = req.headers.get('host');
+  if (host?.toLowerCase() === 'chart.picnic.fan') {
+    const path = req.nextUrl.pathname;
+    const preferred = resolvePreferredLanguage({
+      referer: req.headers.get('referer'), host, cookieLocale: req.cookies.get('locale')?.value ?? null,
+      acceptLanguage: req.headers.get('accept-language'),
+    });
+    const chartPath = chartHostPath(host, path, preferred);
+    if (chartPath || /^\/charts(?:\/(?:business|artists))?\/?$/.test(path)) {
+      const target = new URL('https://chart.picnic.fan');
+      target.pathname = chartPath ?? `/${preferred}${path}`;
+      target.search = req.nextUrl.search;
+      const res = NextResponse.redirect(target, 307);
+      res.headers.set('Cache-Control', 'private, no-store');
+      return res;
+    }
+    const chartRoute = /^\/([^/]+)\/charts(?:\/(?:business|artists))?\/?$/.exec(path);
+    if (chartRoute && (SUPPORTED_LANGUAGES as readonly string[]).includes(chartRoute[1])) {
+      return NextResponse.next({ request: { headers: buildForwardedRequestHeaders(req) } });
+    }
+    if (!STATIC_ASSET_PATH.test(path) && !path.startsWith('/api/') && !path.startsWith('/_next/')) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return new NextResponse(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
+      }
+      const target = new URL('https://www.picnic.fan');
+      target.pathname = path;
+      target.search = req.nextUrl.search;
+      return NextResponse.redirect(target, 307);
+    }
+  }
   // 언어 접두어 판정을 맨 앞에 둔다(인앱 안내·Supabase·getClaims 보다 먼저).
   // 리다이렉트는 Supabase 가 쿠키를 쓰기 전에 나가므로 옮길 쿠키가 없고, 세션 갱신과 탈퇴 차단은
   // 목적지 요청에서 middleware 가 다시 돌 때 적용된다. 규칙은 lib/i18n/locale-routing.ts 에 있다.
@@ -41,9 +73,19 @@ export async function middleware(req: NextRequest) {
     return redirect;
   }
 
+  // 로그인 쿠키. 같은 이름의 사본이 두 벌 와도 하나를 고르고, 쓸 때는 호스트 전용으로 쓴다(lib/supabase/session-cookies.ts).
+  // 갱신에 실패해도 세션과 검증값을 지우지 않는다: 늦게 도착한 응답이 다른 탭의 로그인을 지우지 않게 한다.
+  const sessionCookies = createSessionCookieStore(req.headers.get('cookie'), req.headers.get('host'), {
+    background: true,
+    secure: req.nextUrl.protocol === 'https:',
+  });
+  const forwardedHeaders = buildForwardedRequestHeaders(req);
+  const forwardedCookie = sessionCookies.requestHeader();
+  if (forwardedCookie !== null) forwardedHeaders.set('cookie', forwardedCookie);
+
   // Create a response that we can modify cookies on
   const res = NextResponse.next({
-    request: { headers: buildForwardedRequestHeaders(req) },
+    request: { headers: forwardedHeaders },
   });
 
   // 인앱 브라우저 (KakaoTalk, Twitter/X, Facebook, Instagram, Line, NAVER) hard redirect.
@@ -80,6 +122,13 @@ export async function middleware(req: NextRequest) {
     }
   } catch (_) {}
 
+  // 로그인 코드를 들고 온 OAuth 콜백(/auth/callback, /auth/callback/<provider>)에서는 기존 세션을 건드리지 않는다.
+  // 콜백 페이지는 코드를 /api/auth/callback 으로 넘기기만 하고, 그 라우트가 새 세션을 쓰고 탈퇴 계정을 막는다.
+  // 여기서 갱신하면 곧 바뀔 세션의 결과가 새 로그인과 엇갈린다. 코드가 없는 콜백(취소 등)은 보통 요청으로 다룬다.
+  if (AUTH_CALLBACK_PATH.test(req.nextUrl.pathname) && req.nextUrl.searchParams.has('code')) {
+    return res;
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -87,28 +136,8 @@ export async function middleware(req: NextRequest) {
     return res;
   }
 
-  // Create a Supabase client that reads/writes cookies via the middleware response
-  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-    cookies: {
-      get(name: string) {
-        return req.cookies.get(name)?.value;
-      },
-      set(name: string, value: string, options: CookieOptions) {
-        try {
-          res.cookies.set({ name, value, ...options });
-        } catch (_) {
-          // Ignore set errors in middleware
-        }
-      },
-      remove(name: string, options: CookieOptions) {
-        try {
-          res.cookies.set({ name, value: '', ...options });
-        } catch (_) {
-          // Ignore delete errors in middleware
-        }
-      },
-    },
-  });
+  // 이 클라이언트가 쓴 쿠키는 sessionCookies 에 모였다가, 돌려줄 응답이 정해진 뒤 한 번에 실린다.
+  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, { cookies: sessionCookies.cookies });
 
   // 세션 갱신·검증은 getClaims 로 한다 — 만료 access token 은 refresh 하고(쿠키 갱신),
   // 비대칭 서명 키(ES256 JWKS)면 Auth 서버 왕복 없이 로컬에서 JWT 를 검증한다(HS 토큰은 SDK 가 getUser 로 폴백).
@@ -117,25 +146,28 @@ export async function middleware(req: NextRequest) {
     const { data: claimsData } = await supabase.auth.getClaims();
     const userId = typeof claimsData?.claims?.sub === 'string' ? claimsData.claims.sub : null;
 
-    // 탈퇴(soft delete) 계정 방어계층 — 로그인 페이지가 아닌 경로에서만 차단 및 리다이렉트
+    // 탈퇴(soft delete) 계정 방어계층 — 세션을 끊고, 로그인 페이지가 아니면 로그인으로 보낸다
     if (userId) {
       const url = new URL(req.url);
       const pathname = url.pathname;
 
-      if (!isLoginPath(pathname)) {
-        try {
-          const { data: profile } = await supabase
-            .from('user_profiles')
-            .select('deleted_at')
-            .eq('id', userId)
-            .maybeSingle();
+      try {
+        const { data: profile } = await supabase
+          .from('user_profiles')
+          .select('deleted_at')
+          .eq('id', userId)
+          .maybeSingle();
 
-          if (profile?.deleted_at) {
-            // 세션 즉시 종료
-            try {
-              await supabase.auth.signOut();
-            } catch (_) {}
+        if (profile?.deleted_at) {
+          // 세션 즉시 종료
+          try {
+            await supabase.auth.signOut();
+          } catch (_) {}
+          sessionCookies.clearSession(supabaseUrl);
 
+          // 로그인 페이지에서는 세션만 끊고 보낸다(리다이렉트하면 돌고 돈다). 코드 교환에 실패했거나
+          // 공급자에서 취소하고 돌아온 탈퇴 계정이 여기로 온다.
+          if (!isLoginPath(pathname)) {
             const lang =
               decision.lang ||
               req.cookies.get('locale')?.value ||
@@ -148,30 +180,19 @@ export async function middleware(req: NextRequest) {
             redirectUrl.searchParams.set('error', 'withdrawn');
 
             const blockRes = NextResponse.redirect(redirectUrl);
-            // signOut 에서 cleared 된 쿠키들을 응답에 복사
-            for (const cookie of res.cookies.getAll()) {
-              blockRes.cookies.set({
-                name: cookie.name,
-                value: cookie.value,
-                path: cookie.path,
-                maxAge: cookie.maxAge,
-                domain: cookie.domain,
-                secure: cookie.secure,
-                sameSite: cookie.sameSite,
-                httpOnly: cookie.httpOnly,
-              });
-            }
+            sessionCookies.applyTo(blockRes);
             return blockRes;
           }
-        } catch (_) {
-          // 조회 실패 시 fail-open (기존 플로우 유지 — 콜백/프로필 API에서 2차 차단됨)
         }
+      } catch (_) {
+        // 조회 실패 시 fail-open (기존 플로우 유지 — 콜백/프로필 API에서 2차 차단됨)
       }
     }
   } catch (_) {
     // Ignore auth errors in middleware
   }
 
+  sessionCookies.applyTo(res);
   return res;
 }
 

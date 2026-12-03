@@ -2,10 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 const mocks = vi.hoisted(() => ({ session: vi.fn(), getUser: vi.fn(), deps: vi.fn(), checkout: vi.fn(), confirm: vi.fn(),
-  status: vi.fn(), lookup: vi.fn(), customerCheckout: true, profile: vi.fn(), profileTable: vi.fn() }));
+  status: vi.fn(), lookup: vi.fn(), hosted: true, profile: vi.fn(), profileTable: vi.fn() }));
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseServerClient: mocks.session }));
 vi.mock('@/lib/payment/availability', () => ({
-  get PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED() { return mocks.customerCheckout; },
+  get PORTONE_HOSTED_CHECKOUT_ENABLED() { return mocks.hosted; },
 }));
 vi.mock('@/lib/payment/portone-hosted/runtime', () => ({ createPortOneHostedDependencies: mocks.deps }));
 vi.mock('@/lib/payment/portone-hosted/service', () => ({ checkoutPortOneHosted: mocks.checkout, confirmPortOneHosted: mocks.confirm,
@@ -28,12 +28,12 @@ const SDK = { storeId: 'store', channelKey: 'key', paymentId: PAYMENT, totalAmou
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getUser.mockResolvedValue({ data: { user: { id: USER } }, error: null });
-  mocks.customerCheckout = true;
-  mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: false }, error: null });
+  mocks.hosted = true;
+  mocks.profile.mockResolvedValue({ data: { is_admin: true, is_super_admin: false }, error: null });
   mocks.profileTable.mockImplementation((table: string) => {
     expect(table).toBe('user_profiles');
     return { select: (columns: string) => {
-      expect(columns).toBe('is_admin, is_super_admin');
+      expect(columns).toBe('is_admin');
       return { eq: (column: string, value: string) => {
         expect([column, value]).toEqual(['id', USER]);
         return { is: (column: string, value: unknown) => {
@@ -69,39 +69,52 @@ describe('PortOne hosted order HTTP boundary', () => {
   });
   it.each([['checkout', '{}'], ['confirm', CONFIRM]] as const)(
     'blocks %s for a member in administrator-only mode', async (action, body) => {
-      mocks.customerCheckout = false;
+      mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: false }, error: null });
       const response = await createPortOneHostedOrderHandler(action)(request(body, {}, action), params);
       expect(response.status).toBe(409);
       expect(await response.json()).toEqual({ state: 'BLOCKED', orderId: ORDER });
       expect(mocks.deps).not.toHaveBeenCalled();
     },
   );
-  it('allows a super-admin to open hosted checkout in administrator-only mode', async () => {
-    mocks.customerCheckout = false;
-    mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
-    expect((await createPortOneHostedOrderHandler('checkout')(request('{}'), params)).status).toBe(200);
+  it.each([['checkout', '{}'], ['confirm', CONFIRM]] as const)('blocks %s when checkout is off', async (action, body) => {
+    mocks.hosted = false;
+    expect((await createPortOneHostedOrderHandler(action)(request(body, {}, action), params)).status).toBe(409);
+    expect(mocks.profileTable).not.toHaveBeenCalled();
+    expect(mocks.deps).not.toHaveBeenCalled();
   });
+  it.each([['checkout', '{}'], ['confirm', CONFIRM]] as const)('blocks %s for a super-admin without the trial role', async (action, body) => {
+    mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: true }, error: null });
+    expect((await createPortOneHostedOrderHandler(action)(request(body, {}, action), params)).status).toBe(409);
+    expect(mocks.deps).not.toHaveBeenCalled();
+  });
+  it('keeps the review account out of checkout and confirmation even with a stale admin flag', async () => {
+    vi.stubEnv('PORTONE_REVIEWER_USER_ID', USER);
+    try {
+      for (const [action, payload] of [['checkout', '{}'], ['confirm', CONFIRM]] as const) {
+        expect((await createPortOneHostedOrderHandler(action)(request(payload, {}, action), params)).status).toBe(409);
+      }
+      expect(mocks.deps).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('allows a plain admin to submit a confirmation in administrator-only mode', async () => {
-    mocks.customerCheckout = false;
     mocks.profile.mockResolvedValue({ data: { is_admin: true, is_super_admin: false }, error: null });
     expect((await createPortOneHostedOrderHandler('confirm')(request(CONFIRM, {}, 'confirm'), params)).status).toBe(200);
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
   });
   it('blocks checkout if the active profile is missing', async () => {
-    mocks.customerCheckout = false;
     mocks.profile.mockResolvedValue({ data: null, error: null });
     expect((await createPortOneHostedOrderHandler('checkout')(request('{}'), params)).status).toBe(409);
     expect(mocks.deps).not.toHaveBeenCalled();
   });
   it('keeps checkout closed when the admin profile lookup fails', async () => {
-    mocks.customerCheckout = false;
     mocks.profile.mockResolvedValue({ data: null, error: { message: 'profile failure' } });
     const response = await createPortOneHostedOrderHandler('checkout')(request('{}'), params);
     expect(response.status).toBe(503);
     expect(mocks.deps).not.toHaveBeenCalled();
   });
-  it('serves owned status and lookup in administrator-only mode after an admin loses their role', async () => {
-    mocks.customerCheckout = false;
+  it('serves owned status and lookup after an admin loses their role', async () => {
+    mocks.profile.mockResolvedValue({ data: { is_admin: false, is_super_admin: false }, error: null });
     expect((await createPortOneHostedOrderHandler('status')(request(undefined, {}, 'status'), params)).status).toBe(200);
     expect(mocks.status).toHaveBeenCalledExactlyOnceWith({ marker: 'deps' }, { actorUserId: USER, orderId: ORDER });
     expect((await createPortOneHostedOrderHandler('lookup')(request('{}', {}, 'lookup'), params)).status).toBe(200);

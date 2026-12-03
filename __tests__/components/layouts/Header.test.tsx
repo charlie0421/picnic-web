@@ -11,6 +11,9 @@ const multiplePortals = [
 ];
 
 const mockUseMenu = vi.fn();
+const mocks = vi.hoisted(() => ({ auth: { user: null as { id: string } | null, userProfile: null as { id: string } | null, isAuthenticated: false }, unread: vi.fn((_userId: string | null) => 0), load: vi.fn(async (_userId: string) => null) }));
+
+vi.mock('@/hooks/useUnreadNotificationCount', () => ({ useUnreadNotificationCount: mocks.unread }));
 
 vi.mock('@/hooks/useMenu', () => ({
   useMenu: () => mockUseMenu(),
@@ -18,11 +21,9 @@ vi.mock('@/hooks/useMenu', () => ({
 
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({
-    user: null,
-    isAuthenticated: false,
+    ...mocks.auth,
     isLoading: false,
-    userProfile: null,
-    loadUserProfile: vi.fn(),
+    loadUserProfile: mocks.load,
   }),
 }));
 
@@ -79,18 +80,54 @@ vi.mock('@/components/client/NavigationLink', () => ({
   ),
 }));
 
-vi.mock('@/lib/data-fetching/client/notification-service', () => ({
-  NotificationInboxService: {
-    getUnreadCount: vi.fn(async () => 0),
-  },
-}));
-
 import Header from '@/components/layouts/Header';
 
 describe('Header', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth = { user: null, userProfile: null, isAuthenticated: false };
+    mocks.unread.mockReturnValue(0);
     mockUseMenu.mockReturnValue({ isAdmin: false, portalMenuItems: singlePortal, activePortal: null });
+  });
+
+  it.each([
+    ['a logged-in administrator', true, true, 'admin-1', 'admin-1', 'admin-1'],
+    ['a member', false, true, 'user-1', 'user-1', null],
+    ['an administrator who is not logged in', true, false, 'admin-1', 'admin-1', null],
+    ['an administrator whose account is not known yet', true, true, null, 'admin-1', null],
+    ['a new account with the profile of the previous one', true, true, 'user-1', 'admin-1', null],
+    ['an account whose profile is not there yet', true, true, 'user-1', null, null],
+  ])('counts unread notifications for %s only as it should', (_label, isAdmin, isAuthenticated, id, profileId, asked) => {
+    mocks.auth = { user: id ? { id } : null, userProfile: profileId ? { id: profileId } : null, isAuthenticated };
+    mockUseMenu.mockReturnValue({ isAdmin, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    expect(mocks.unread.mock.calls.every(([userId]) => userId === asked)).toBe(true);
+    expect(mocks.unread).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['there is none', 'user-1', null, ['user-1']],
+    ['it belongs to the previous account', 'user-1', 'admin-1', ['user-1']],
+    ['it belongs to the account', 'user-1', 'user-1', []],
+  ])('reads the profile when %s', (_label, id, profileId, loaded) => {
+    mocks.auth = { user: { id }, userProfile: profileId ? { id: profileId } : null, isAuthenticated: true };
+    const { rerender } = render(<Header />);
+    rerender(<Header />);
+    expect(mocks.load.mock.calls.map(([userId]) => userId)).toEqual(loaded);
+  });
+
+  it('reads no profile after the logout', () => {
+    mocks.auth = { user: null, userProfile: { id: 'admin-1' }, isAuthenticated: false };
+    render(<Header />);
+    expect(mocks.load).not.toHaveBeenCalled();
+  });
+
+  it('shows the number of unread notifications', () => {
+    mocks.auth = { user: { id: 'admin-1' }, userProfile: { id: 'admin-1' }, isAuthenticated: true };
+    mocks.unread.mockReturnValue(120);
+    mockUseMenu.mockReturnValue({ isAdmin: true, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    expect(screen.getAllByText('99+').length).toBeGreaterThan(0);
   });
 
   it('renders without crashing', () => {
@@ -117,6 +154,19 @@ describe('Header', () => {
     render(<Header />);
     expect(screen.queryByText('VOTE')).toBeNull();
     expect(screen.queryByText('MYPAGE')).toBeNull();
+  });
+
+  it.each([
+    ['로그인하지 않은 방문자', false, null],
+    ['회원', false, { id: 'user-1' }],
+    ['관리자', true, { id: 'admin-1' }],
+  ])('%s에게 Beta 옆에 대시보드 링크를 표시한다', (_label, isAdmin, user) => {
+    mocks.auth = { user, userProfile: user, isAuthenticated: !!user };
+    mockUseMenu.mockReturnValue({ isAdmin, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    const link = screen.getByRole('link', { name: /KPOP 대시보드/ });
+    expect(link).toHaveAttribute('href', '/ko/charts');
+    expect(screen.getByText('Beta').nextElementSibling).toBe(link);
   });
 
   it('renders language selector', () => {

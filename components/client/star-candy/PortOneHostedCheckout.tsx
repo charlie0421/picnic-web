@@ -1,10 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import styles from './PortOneHostedCheckout.module.css';
 import { useSWRConfig } from 'swr';
 import { Dialog } from '@/components/ui/Dialog';
 import { WALLET_SUMMARY_KEY } from '@/hooks/useWalletSummary';
 import { portOneService } from '@/lib/payment/portone';
+import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
 import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUnavailable, lookupHosted, readHostedCheckout,
   readHostedCheckoutForOrder, readHostedQuote, readHostedResponse, readHostedStatus, restoreHostedAttempt, saveHostedAttempt,
   type HostedAttempt, type HostedCheckout, type HostedQuote, type HostedState } from '@/lib/payment/portone-hosted-browser';
@@ -16,7 +19,7 @@ type Props = { userId: string; productId: string | null; resumeOrderId: string |
 const STATUS_INTERVAL_MS = 5_000;
 const STATUS_FAST_WINDOW_MS = 120_000;
 const STATUS_SLOW_INTERVAL_MS = 30_000;
-const PRIMARY_BUTTON = 'min-h-11 w-full rounded-xl bg-violet-700 px-4 py-3 text-sm font-semibold text-white hover:bg-violet-800 focus-visible:ring-2 focus-visible:ring-violet-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
+const PRIMARY_BUTTON = `w-full rounded-xl px-4 py-3 text-sm font-semibold text-white focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${styles.primaryAction}`;
 
 function waitingForStatus(state: HostedState | null) {
   return state === 'PENDING' || state === 'AWAITING_DEPOSIT' || state === 'REFUND_PENDING';
@@ -280,14 +283,14 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   }
 
   const orderSummary = summary && (
-    <dl aria-live="polite" aria-atomic="true" className="space-y-3 rounded-2xl border border-violet-100 bg-violet-50/70 p-4 sm:p-5">
+    <dl aria-live="polite" aria-atomic="true" className={`space-y-3 rounded-2xl border p-4 sm:p-5 ${styles.quoteCard}`}>
       <div>
         <dt className="text-xs font-medium text-gray-600">{ko ? '구매 상품' : 'Product'}</dt>
         <dd className="mt-1 break-words text-base font-semibold text-gray-900">{summary.name}</dd>
       </div>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-violet-100 pt-3">
+      <div className={`flex flex-wrap justify-between gap-x-4 gap-y-1 border-t pt-3 ${styles.priceRow}`}>
         <dt className="text-sm font-medium text-gray-700">{ko ? '결제 금액' : 'Total'}</dt>
-        <dd className="text-xl font-bold tabular-nums text-gray-950 sm:text-2xl">
+        <dd className={`text-xl font-bold ${styles.amount}`}>
           {summary.amount.toLocaleString(ko ? 'ko-KR' : 'en-US')}{ko ? '원' : ' KRW'}
         </dd>
       </div>
@@ -295,15 +298,24 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
   );
 
   if (showConsent) {
+    const refundLanguage = ko ? 'ko' : 'en';
+    const cardRefund = WEB_CARD_REFUND_POLICY[refundLanguage];
     return (
       <Dialog isOpen onClose={() => { if (!inFlight.current) onClose(); }}
         title={ko ? '별사탕 결제 동의' : 'Star candy payment consent'} size="md" contentClassName="overflow-y-auto">
         <Dialog.Content className="space-y-4">
           {orderSummary}
+          <div className={`space-y-2 text-sm text-gray-700 ${styles.consentCopy}`}>
+            <p>{cardRefund.summary} {cardRefund.restriction}</p>
+            <Link href={`/${refundLanguage}/terms/${WEB_CARD_REFUND_SECTION}`} target="_blank" rel="noopener noreferrer"
+              className={`inline-block font-medium underline underline-offset-2 ${styles.policyLink}`}>
+              {cardRefund.title}
+            </Link>
+          </div>
           <form onSubmit={start} className="space-y-4">
-            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-gray-200 p-3 text-sm leading-5 text-gray-700">
+            <label className={`flex cursor-pointer items-start gap-3 rounded-xl border border-gray-200 p-3 text-sm text-gray-700 ${styles.consentCopy}`}>
               <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)}
-                disabled={busy} className="mt-0.5 h-4 w-4 shrink-0 accent-violet-700 focus-visible:ring-2 focus-visible:ring-violet-600" />
+                disabled={busy} className={`mt-0.5 h-4 w-4 shrink-0 focus-visible:ring-2 ${styles.consentInput}`} />
               {t('payment_terms_notice')}
             </label>
             <button type="submit" disabled={!policy || !consent || busy || restored.failed}
@@ -319,13 +331,13 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
 
   return (
     <section aria-labelledby={headingId} onFocus={event => { focusedControl.current = event.target; }}
-      className="mx-auto w-full max-w-xl space-y-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
+      className={`mx-auto w-full space-y-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6 ${styles.checkout}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={headingId} ref={heading} tabIndex={-1} className="scroll-mt-24 text-xl font-bold text-gray-900 focus:outline-none">
+        <h2 id={headingId} ref={heading} tabIndex={-1} className={`text-xl font-bold text-gray-900 focus:outline-none ${styles.sectionHeading}`}>
           {ko ? '별사탕 결제' : 'Star candy checkout'}
         </h2>
         <button type="button" disabled={busy} onClick={() => { if (!inFlight.current) onClose(); }}
-          className="min-h-11 rounded-lg px-3 text-sm font-medium text-gray-700 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-violet-600 disabled:opacity-50">
+          className={`rounded-lg px-3 text-sm font-medium text-gray-700 hover:bg-gray-100 focus-visible:ring-2 disabled:opacity-50 ${styles.action}`}>
           {ko ? '상품 목록으로' : 'Back to products'}
         </button>
       </div>
@@ -333,10 +345,10 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
         {orderSummary}
         <p role="status" className={status
           ? `rounded-xl border px-4 py-3 text-sm font-medium leading-6 ${granted
-            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            ? styles.success
             : 'border-gray-200 bg-gray-50 text-gray-800'}`
           : 'sr-only'}>{status}</p>
-        {checkingCredit && <progress aria-label={checkingLabel} className="block h-2 w-full accent-violet-700" />}
+        {checkingCredit && <progress aria-label={checkingLabel} className={`block h-2 w-full ${styles.progress}`} />}
         {quote && !sameProduct && !status && (
           <p className="text-sm leading-6 text-gray-700">
             {ko ? '앞서 시작한 주문의 결제 상태를 확인해 주세요.' : 'Check the payment status of the order you started earlier.'}
@@ -356,7 +368,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
                 <input value={buyer[field]} autoComplete="off" maxLength={field === 'email' ? 254 : 80}
                   type={field === 'email' ? 'email' : field === 'phoneNumber' ? 'tel' : 'text'}
                   onChange={event => setBuyer(current => ({ ...current, [field]: event.target.value }))}
-                  className="mt-1 block min-h-11 w-full rounded-lg border border-gray-200 px-3 py-2 focus-visible:ring-2 focus-visible:ring-violet-600" />
+                  className={`mt-1 block w-full rounded-lg border border-gray-200 px-3 py-2 focus-visible:ring-2 ${styles.action}`} />
               </label>
             ))}
           </fieldset>
@@ -377,7 +389,7 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
         </>}
         {orderId && (
           <button type="button" disabled={busy} onClick={() => { void run(refresh); }}
-            className="min-h-11 w-full rounded-xl border border-gray-300 px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-violet-600 disabled:opacity-50">
+            className={`w-full rounded-xl border border-gray-300 px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50 focus-visible:ring-2 disabled:opacity-50 ${styles.action}`}>
             {t('label_payment_status')}
           </button>
         )}

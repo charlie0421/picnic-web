@@ -1,5 +1,7 @@
 'use client';
 
+import { isSessionCookie, isVerifierCookie, sharedCookieDomain } from './session-cookies';
+
 /**
  * 인증 관련 브라우저 스토리지 정리 유틸리티
  *
@@ -168,7 +170,8 @@ export function clearAuthCookies(): void {
     }
   });
 
-  // 패턴 기반 쿠키 제거
+  // 패턴 기반 쿠키 제거. 예전 코드가 로그인 쿠키를 쓴 `.picnic.fan` 사본도 지운다(session-cookies.ts).
+  const sharedDomain = sharedCookieDomain(window.location.hostname);
   let removedPattern = 0;
   try {
     document.cookie.split(';').forEach((cookie) => {
@@ -181,7 +184,7 @@ export function clearAuthCookies(): void {
         cookieName.includes('sb-') ||
         cookieName.includes('session')
       )) {
-        const domains = ['', `.${window.location.hostname}`, window.location.hostname, '.localhost'];
+        const domains = ['', `.${window.location.hostname}`, window.location.hostname, '.localhost', ...(sharedDomain && (isSessionCookie(cookieName) || isVerifierCookie(cookieName)) ? [sharedDomain] : [])];
         const paths = ['/', '/auth', '/api', '/ja'];
 
         domains.forEach(domain => {

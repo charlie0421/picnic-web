@@ -8,11 +8,12 @@ import { useLocaleRouter } from '@/hooks/useLocaleRouter';
 import { useAuth } from '@/hooks/useAuth';
 import { useGlobalLoading } from '@/contexts/GlobalLoadingContext';
 import { useTranslations } from '@/hooks/useTranslations';
+import { useUnreadNotificationCount } from '@/hooks/useUnreadNotificationCount';
 import NavigationLink from '@/components/client/NavigationLink';
 import { DefaultAvatar, ProfileImageContainer } from '@/components/ui/ProfileImageContainer';
 import LanguageSelector from './LanguageSelector';
 import { Menu, Settings, Vote, Star, ChevronRight, Bell } from 'lucide-react';
-import { NotificationInboxService } from '@/lib/data-fetching/client/notification-service';
+import ChartMenuLink from '@/components/charts/ChartMenuLink';
 
 const Header: React.FC = () => {
   const pathname = usePathname();
@@ -26,7 +27,9 @@ const Header: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  // 관리자만 센다. 계정을 바꾼 직후에는 이전 계정의 프로필이 남아 있을 수 있다.
+  const isOwnProfile = !!user && userProfile?.id === user.id;
+  const unreadNotificationCount = useUnreadNotificationCount(isAdmin && isAuthenticated && isOwnProfile ? user.id : null);
   const [hasHydrated, setHasHydrated] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
@@ -64,50 +67,12 @@ const Header: React.FC = () => {
     setHasHydrated(true);
   }, []);
 
-  // 로그인 다이얼로그 경로에서 복귀 시 프로필이 아직 없다면 즉시 로드
+  // 로그인 다이얼로그 경로에서 복귀 시 프로필이 아직 없거나, 늦게 온 이전 계정의 프로필이면 즉시 로드
   useEffect(() => {
-    if (isAuthenticated && user?.id && !userProfile) {
+    if (isAuthenticated && user?.id && userProfile?.id !== user.id) {
       try { loadUserProfile(user.id); } catch {}
     }
-  }, [isAuthenticated, user?.id, !!userProfile, loadUserProfile]);
-
-  // 읽지 않은 알림 개수 조회 및 주기적 갱신 (관리자만)
-  useEffect(() => {
-    if (!isAdmin || !isAuthenticated) {
-      setUnreadNotificationCount(0);
-      return;
-    }
-
-    const fetchUnreadCount = async () => {
-      try {
-        const count = await NotificationInboxService.getUnreadCount();
-        setUnreadNotificationCount(count);
-      } catch (error) {
-        console.error('읽지 않은 알림 개수 조회 실패:', error);
-      }
-    };
-
-    // 초기 로드
-    fetchUnreadCount();
-
-    // 30초마다 갱신
-    const interval = setInterval(fetchUnreadCount, 30000);
-
-    // 알림 읽음 처리 이벤트 리스너
-    const handleNotificationRead = () => {
-      fetchUnreadCount();
-    };
-
-    window.addEventListener('notification-read', handleNotificationRead);
-    // 페이지 포커스 시 갱신
-    window.addEventListener('focus', fetchUnreadCount);
-
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('notification-read', handleNotificationRead);
-      window.removeEventListener('focus', fetchUnreadCount);
-    };
-  }, [isAdmin, isAuthenticated]);
+  }, [isAuthenticated, user?.id, userProfile?.id, loadUserProfile]);
 
   const handleMobileMenuClick = () => {
     if (!isMobileMenuOpen && globalLoading) forceStopLoading();
@@ -130,6 +95,8 @@ const Header: React.FC = () => {
   const openMenuLabel = (t('common.menu.openMenu') || '').trim() || 'Open menu';
 
   const isAuthLoading = authLoading || !hasHydrated;
+  const onChartHost = hasHydrated && window.location.hostname === 'chart.picnic.fan';
+  const HomeLink = onChartHost ? 'a' : NavigationLink;
 
   const renderProfileIcon = () => (
     isAuthLoading ? (
@@ -144,12 +111,13 @@ const Header: React.FC = () => {
       <div className='container mx-auto px-2 sm:px-4 py-2'>
         <div className='flex items-center justify-between w-full gap-2 sm:gap-4'>
           <div className='flex items-center gap-2 sm:gap-4 flex-1 min-w-0'>
-            <NavigationLink href="/" className='flex items-center flex-shrink-0'>
+            <HomeLink href={onChartHost ? `https://www.picnic.fan${getLocalizedPath('/')}` : '/'} className='flex items-center flex-shrink-0'>
               <Image src='/images/logo.webp' alt='logo' width={40} height={40} priority className='w-8 h-8 sm:w-10 sm:h-10 rounded-lg' />
-            </NavigationLink>
+            </HomeLink>
             <span className='flex-shrink-0 inline-flex items-center rounded-md bg-orange-500 px-1.5 py-0.5 text-[10px] sm:text-xs font-extrabold uppercase tracking-wider text-white'>
               Beta
             </span>
+            <ChartMenuLink />
             {portalMenuItems.length > 1 && (
             <div className='flex-1 relative'>
   <div ref={menuContainerRef} className='overflow-x-auto scrollbar-hide scroll-smooth'>

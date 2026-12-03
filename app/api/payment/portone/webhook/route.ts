@@ -1,4 +1,6 @@
 import { withSafeErrors } from '@/utils/with-safe-errors';
+import { readPortOneTestConfig } from '@/lib/payment/portone-test/config';
+import { isLocalPortOneDatabase } from '@/lib/payment/portone-test-local';
 import { isServerOrderUuid } from '@/lib/payment/server-order';
 import { reconcilePortOneTestWebhook, reconcilePortOneTestCancellation } from '@/lib/payment/portone-test/webhook';
 import { handlePortOneHostedWebhook } from '@/lib/payment/portone-hosted/webhook';
@@ -88,6 +90,10 @@ export const POST = withSafeErrors('payment.portone.webhook.post.unhandled', asy
     }
 
     const envelope = record(verification.webhook); const cancellation = record(envelope?.data);
+    const webOrder = [cancellation?.paymentId, envelope?.payment_id].some(id => typeof id === 'string' && id.startsWith('web_'));
+    if (webOrder && (!isLocalPortOneDatabase(process.env.NEXT_PUBLIC_SUPABASE_URL) || !readPortOneTestConfig())) {
+      return NextResponse.json({ error: 'WEB_PAYMENT_ORDER_UNAVAILABLE' }, { status: 503 });
+    }
     if (envelope?.type === 'Transaction.Cancelled' && typeof cancellation?.paymentId === 'string'
       && cancellation.paymentId.startsWith('web_')) {
       const deliveryId = request.headers.get('webhook-id');

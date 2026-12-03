@@ -60,6 +60,12 @@ beforeEach(async () => {
       method: { type: 'PaymentMethodCard' }, amount: { total: 1700, paid: 1700, cancelled: 0 }, currency: 'KRW',
       paidAt: '2026-11-25T00:00:00Z', customData: JSON.stringify({ version: 'v2', order_id: ORDER }) })), confirmPayment: vi.fn() },
     entry: { authorizeProviderEntry: vi.fn() }, nowMs: Date.now };
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://127.0.0.1:54321');
+  vi.stubEnv('PORTONE_TEST_CHECKOUT_ENABLED', 'true');
+  vi.stubEnv('PORTONE_TEST_API_SECRET', 'local-fixture');
+  vi.stubEnv('PORTONE_TEST_CHANNEL_CONFIG', JSON.stringify(deps.config));
+  vi.stubEnv('VERCEL', '');
+  vi.stubEnv('VERCEL_ENV', '');
   runtime.mockReset().mockReturnValue(deps);
 });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(dir, { recursive: true, force: true }); });

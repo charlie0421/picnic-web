@@ -19,7 +19,9 @@ export function createPortOneHostedDependencies(env: Readonly<Record<string, str
   // No user session, cookies or Authorization header enters the service client.
   const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     global: { fetch: (target, init) => fetch(target, { ...init, cache: 'no-store' }) } });
+  // The administrator trial enables checkout for TEST orders only.
+  const availability = createHostedAvailability(client, env);
   return { repository: createPortOneHostedRepository(client), bindings: createPortOneTestBindings(client),
     entry: createHostedEntryGate(client), channels: readPortOneHostedChannels(env), transport: createPortOneTestTransport(),
-    availability: createHostedAvailability(client, env), continuationSecret: readContinuationSecret(env), nowMs: Date.now };
+    availability: { isOpen: async environment => environment === 'TEST' && await availability.isOpen(environment) }, continuationSecret: readContinuationSecret(env), nowMs: Date.now };
 }

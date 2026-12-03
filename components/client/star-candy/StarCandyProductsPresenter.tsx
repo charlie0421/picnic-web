@@ -25,10 +25,12 @@ import { usePaymentPolling } from './usePaymentPolling';
 import { usePaymentHandlers } from './usePaymentHandlers';
 import { PayPalCheckout } from './PayPalCheckout';
 import { PortOneTestCheckout } from './PortOneTestCheckout';
-import { PortOneHostedCheckout } from './PortOneHostedCheckout';
 import { isLocalPortOneDatabase } from '@/lib/payment/portone-test-local';
-import { PORTONE_HOSTED_CHECKOUT_ENABLED, PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED,
-  resolvePaymentMethod } from '@/lib/payment/availability';
+import { PortOneReviewWindow } from './PortOneReviewWindow';
+import { PortOneHostedCheckout } from './PortOneHostedCheckout';
+import styles from './PortOneHostedCheckout.module.css';
+import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
+import { PORTONE_HOSTED_CHECKOUT_ENABLED, resolvePaymentMethod } from '@/lib/payment/availability';
 import { isServerOrderUuid } from '@/lib/payment/server-order';
 import { clearHostedResume, hostedResumeStorage, peekHostedResume, saveHostedResume } from '@/lib/payment/portone-hosted-resume';
 
@@ -36,22 +38,27 @@ interface StarCandyProductsPresenterProps {
   products: Products[];
   error: string | null;
   className?: string;
+  reviewerId?: string;
 }
 
 export function StarCandyProductsPresenter({
   products,
   error,
+  reviewerId,
   className
 }: StarCandyProductsPresenterProps) {
   const { t, currentLanguage } = useLanguageStore();
   const { user, userProfile, loadUserProfile, isInitialized } = useAuth();
   const isAdmin = isAdminProfile(userProfile);
+  const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && userProfile?.is_admin === true;
   const [portOneSelection, setPortOneSelection] = useState<{actor: string; product: string} | null>(null);
-  const portOneTestAvailable = user && isAdmin && process.env.NODE_ENV !== 'production' &&
+  const portOneTestAvailable = user && user.id !== reviewerId && isAdmin && process.env.NODE_ENV !== 'production' &&
     process.env.NEXT_PUBLIC_PORTONE_TEST_CHECKOUT_ENABLED === 'true' &&
     isLocalPortOneDatabase(process.env.NEXT_PUBLIC_SUPABASE_URL);
-  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+  const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
+  const reviewOnly = Boolean(PORTONE_HOSTED_CHECKOUT_ENABLED && user && user.id === reviewerId);
+  const selectedPaymentMethod = reviewOnly ? 'portone' : hostedCheckoutAllowed ? selectedMethod : 'paypal';
   const dialogContext = useDialog();
   const showLoginRequired = dialogContext.showLoginRequired;
   const showDialog = dialogContext.showDialog;
@@ -100,16 +107,7 @@ export function StarCandyProductsPresenter({
     ensureActiveMembership,
   });
 
-  const handlePaymentMethodChange = (method: PaymentMethod) => {
-    setSelectedPaymentMethod(method);
-  };
-  // The admin gate stays for PayPal and the admin drills. Regular customers (and signed-out visitors, who then see
-  // the login prompt) reach only the hosted PortOne path, and only under the explicit customer opt-in.
-  // Eligibility, environment and recovery remain server and DB decisions.
   const isPortOneSelected = resolvePaymentMethod(selectedPaymentMethod) === 'portone';
-  const customerPortOne = PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED && isPortOneSelected;
-  const purchaseEnabled = isAdmin || customerPortOne;
-  const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && (isAdmin || PORTONE_HOSTED_CUSTOMER_CHECKOUT_ENABLED);
 
   // The static PortOne return page sends only the order id back. Status is always re-read from the server.
   // The id is kept as a bounded nonsecret handle so a login on return (which keeps only the pathname) can resume it.
@@ -212,25 +210,28 @@ export function StarCandyProductsPresenter({
       </div>
 
       <div className='text-center mb-8'>
-        <h1 ref={pageHeading} tabIndex={-1} className='text-3xl font-bold mb-2 text-gray-900 scroll-mt-24 focus:outline-none'>
+        <h1 ref={pageHeading} tabIndex={-1} className={`text-3xl font-bold mb-2 text-gray-900 focus:outline-none ${styles.sectionHeading}`}>
           {t('star_candy_recharge_title')}
         </h1>
         <p className='text-gray-600'>{t('star_candy_recharge_description')}</p>
       </div>
 
-      <fieldset disabled={showHostedCheckout} className="min-w-0">
+      {reviewOnly ? <p className="text-center text-sm text-gray-700">{currentLanguage === 'ko'
+        ? '심사용 계정 · 국내 원화 카드 결제창을 확인할 수 있습니다.'
+        : 'Review account · Open the Korean card payment window in KRW.'}</p> : <fieldset disabled={showHostedCheckout} className="min-w-0">
         <PaymentMethodSelector
-          onMethodChange={handlePaymentMethodChange}
+          onMethodChange={setSelectedPaymentMethod}
+          portOneAllowed={hostedCheckoutAllowed}
           className="mb-8"
         />
-      </fieldset>
+      </fieldset>}
 
       <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'>
         {getSortedProducts(products).map((product, index) => {
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
           const isProcessing = processingProductId === product.id;
-          const purchaseDisabled = isProcessing || !purchaseEnabled || showHostedCheckout;
+          const purchaseDisabled = isProcessing || showHostedCheckout || (reviewOnly ? !(Number(product.web_price_krw) > 0) : !isAdmin);
 
           return (
             <motion.div
@@ -336,8 +337,12 @@ export function StarCandyProductsPresenter({
         })}
       </div>
 
-      {user && showHostedCheckout && (
-        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed}
+      {reviewOnly && portOneHostedProductId && hostedProductPreview && (
+        <PortOneReviewWindow key={user!.id + portOneHostedProductId} productId={portOneHostedProductId}
+          preview={hostedProductPreview} language={currentLanguage} t={t} onClose={closePortOneHostedCheckout} />
+      )}
+      {user && showHostedCheckout && !(reviewOnly && portOneHostedProductId) && (
+        <PortOneHostedCheckout key={user.id} userId={user.id} productId={portOneHostedProductId} canLaunch={hostedCheckoutAllowed && !reviewOnly}
           resumeOrderId={portOneHostedProductId ? null : portOneResumeOrderId} language={currentLanguage} t={t} productName={productName}
           productPreview={hostedProductPreview}
           onClose={() => {
@@ -355,7 +360,7 @@ export function StarCandyProductsPresenter({
             <>
               <li>• 포트원 결제는 국내 원화(KRW) 결제만 지원합니다.</li>
               <li>• 아래 환불 안내는 국내 카드 결제(원화)에만 적용됩니다.</li>
-              <li>• 구매일로부터 7일 이내에 구매한 별사탕과 보너스 별사탕을 사용하지 않은 경우 취소를 요청할 수 있습니다.</li>
+              <li>• {WEB_CARD_REFUND_POLICY.ko.summary} {WEB_CARD_REFUND_POLICY.ko.restriction}</li>
               <li>
                 • 취소·환불은 주문번호와 함께{' '}
                 <Link href='/ko/mypage/qna/new' className='text-primary hover:underline font-medium'>
@@ -365,8 +370,8 @@ export function StarCandyProductsPresenter({
               </li>
               <li>
                 • 자세한 조건은{' '}
-                <Link href='/ko/terms' className='text-primary hover:underline font-medium'>
-                  {t('terms_of_service')}
+                <Link href={`/ko/terms/${WEB_CARD_REFUND_SECTION}`} className='text-primary hover:underline font-medium'>
+                  {WEB_CARD_REFUND_POLICY.ko.title}
                 </Link>
                 에서 확인할 수 있습니다.
               </li>

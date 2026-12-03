@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   payment: {} as Record<string, unknown>,
   rpc: vi.fn(),
   getUser: vi.fn(),
+  verifyPayment: vi.fn(),
 }));
 vi.mock('next/server', async (original) => ({ ...await original<typeof import('next/server')>(), after: vi.fn() }));
 vi.mock('@/lib/supabase/server', () => ({
@@ -28,7 +29,7 @@ vi.mock('@/app/api/payment/portone/webhook/webhook-helpers', async (original) =>
 }));
 vi.mock('@/app/api/payment/portone/verify/verify-helpers', async (original) => ({
   ...await original<typeof import('@/app/api/payment/portone/verify/verify-helpers')>(),
-  verifyPortOnePayment: async () => state.payment,
+  verifyPortOnePayment: state.verifyPayment,
 }));
 import { POST as webhook } from '@/app/api/payment/portone/webhook/route';
 import { POST as verify } from '@/app/api/payment/portone/verify/route';
@@ -46,12 +47,19 @@ describe('payment failures hide provider and customer details', () => {
     state.authError = null;
     state.payment = { status: 'PAID', customer: { email: PRIVATE }, customData: '{}' };
     state.rpc.mockReset();
+    state.verifyPayment.mockReset().mockImplementation(async () => state.payment);
     state.getUser.mockReset().mockResolvedValue({ data: { user: { id: '00000000-0000-0000-0000-000000000001' } }, error: null });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it('routes a hosted payment away from the legacy verify handler', async () => {
+    const response = await verify(request('verify', JSON.stringify({ paymentId: 'web_11111111-1111-4111-8111-111111111111' })));
+    expect(response.status).toBe(409);
+    expect(state.verifyPayment).not.toHaveBeenCalled();
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
   it('webhook initialization keeps retryable 500 without exposing exceptions', async () => {
     state.initError = new Error(PRIVATE);
     const response = await webhook(paidRequest());

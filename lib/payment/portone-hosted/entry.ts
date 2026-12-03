@@ -1,16 +1,19 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ChargeRepositoryError } from '../paypal-charge/repository';
-import type { ProviderEntryInput } from '../paypal-charge/provider-entry';
 import type { PortOneEnvironment, PortOneScope } from '../portone-test/protocol';
 import type { HostedFlow } from './config';
+
+type HostedEntryInput = {
+  actorUserId: string; orderId: string; contextId: string; createRequestKey: string; bindingHash: string;
+};
 
 export type HostedEntryDecision =
   | { kind: 'AUTHORIZED'; orderId: string; contextId: string; createRequestKey: string; quoteHash: string; bindingHash: string;
       entryNotAfter: string; checkoutFlow: HostedFlow; environment: PortOneEnvironment; scope: PortOneScope }
   | { kind: 'NOT_FOUND' }
   | { kind: 'BLOCKED'; reason: string };
-export interface HostedEntryGate { authorizeHostedEntry(input: ProviderEntryInput): Promise<HostedEntryDecision> }
+export interface HostedEntryGate { authorizeHostedEntry(input: HostedEntryInput): Promise<HostedEntryDecision> }
 
 const CONTRACT = 'web-payment-hosted-entry.v1';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -39,7 +42,7 @@ function calendarTimestamp(value: unknown): value is string {
 }
 
 // ORDER_LINKED belongs to the PayPal provider-entry contract. A hosted gate treats it as unavailable.
-export function parseHostedEntry(value: unknown, input: ProviderEntryInput): HostedEntryDecision {
+export function parseHostedEntry(value: unknown, input: HostedEntryInput): HostedEntryDecision {
   const d = object(value);
   requireValue(d.contract_version === CONTRACT && d.charge_authority === false);
   if (d.outcome === 'NOT_FOUND') { exactKeys(d, ['contract_version', 'outcome', 'charge_authority']); return { kind: 'NOT_FOUND' }; }
@@ -81,7 +84,7 @@ export function createHostedEntryGate(client: SupabaseClient): HostedEntryGate {
           p_binding_hash: snapshot.bindingHash }).retry(false).abortSignal(AbortSignal.timeout(10_000));
       } catch { throw new ChargeRepositoryError('RPC'); }
       if (response.error || response.status !== 200) throw new ChargeRepositoryError('RPC');
-      try { return parseHostedEntry(response.data, snapshot as ProviderEntryInput); }
+      try { return parseHostedEntry(response.data, snapshot as HostedEntryInput); }
       catch { throw new ChargeRepositoryError('RESPONSE'); }
     },
   };
