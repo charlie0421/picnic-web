@@ -100,7 +100,7 @@ async function main() {
     }), 403);
     assert.ok(!upstreamCalls.some((url) => url.startsWith('/auth/v1/signup')), 'public signup must stop at the web boundary');
     await request('PKCE exchange refused', '/api/auth/exchange-code', JSON.stringify({ code: CANARIES[0] }), 400, {
-      cookie: 'sb-localhost-auth-token-code-verifier=fixture-only-verifier',
+      cookie: 'sb-localhost-auth-token-code-verifier=base64-' + Buffer.from(JSON.stringify('fixture-only-verifier')).toString('base64url'),
     });
     assert.ok(upstreamCalls.some((url) => url.startsWith('/auth/v1/token?grant_type=pkce')), 'real client must reach the exchange fixture');
     // 잘못된 JSON 은 400 이고 오류로 남기지 않는다(#75). Google 은 GET 만 남아 POST 가 405 다.
