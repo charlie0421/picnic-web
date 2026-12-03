@@ -56,25 +56,12 @@ describe('auth failures do not expose provider exception details in HTTP respons
     vi.unstubAllEnvs();
   });
 
-  it('register preserves 400 for a rejected signup but hides the provider detail', async () => {
-    auth.signUp.mockResolvedValue({
-      data: { user: null, session: null },
-      error: new Error(PRIVATE_DETAIL),
-    });
+  it('cannot create a public account or return a session, even with a valid signup request', async () => {
     const response = await register(registration());
-    expect(response.status).toBe(400);
-    const body = await response.json();
-    expect(body.error).toEqual(expect.any(String));
-    expect(JSON.stringify(body)).not.toContain(PRIVATE_DETAIL);
-  });
-
-  it('register hides unexpected service exceptions and preserves 500', async () => {
-    auth.createClient.mockRejectedValue(new Error(PRIVATE_DETAIL));
-    const response = await register(registration());
-    expect(response.status).toBe(500);
-    const body = await response.json();
-    expect(body.error).toEqual(expect.any(String));
-    expect(JSON.stringify(body)).not.toContain(PRIVATE_DETAIL);
+    expect(response.status).toBe(403);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'EMAIL_SIGNUP_DISABLED' });
+    expect(auth.createClient).not.toHaveBeenCalled();
   });
 
   it('logout hides thrown provider exceptions and preserves 500', async () => {
@@ -86,26 +73,6 @@ describe('auth failures do not expose provider exception details in HTTP respons
     expect(JSON.stringify(body)).not.toContain(PRIVATE_DETAIL);
   });
 
-  it('register records a provider failure without printing private details', async () => {
-    const output: string[] = [];
-    vi.spyOn(console, 'error').mockImplementation((...values) => output.push(values.map((value) => typeof value === 'string' ? value : JSON.stringify(value)).join(' ')));
-    auth.signUp.mockResolvedValue({ data: { user: null, session: null }, error: new Error(PRIVATE_DETAIL) });
-    await register(registration());
-    expect(output.join('\n')).not.toContain(PRIVATE_DETAIL);
-    expect(output.join('\n')).toContain('auth.register.signup.failed');
-  });
-
-  it('register contains an unreadable thrown value in its catch handler', async () => {
-    const hostile = new Proxy({}, {
-      getPrototypeOf: () => { throw new Error(PRIVATE_DETAIL); },
-      get: () => { throw new Error(PRIVATE_DETAIL); },
-    });
-    auth.createClient.mockRejectedValue(hostile);
-    const response = await register(registration());
-    expect(response.status).toBe(500);
-    expect(JSON.stringify(await response.json())).not.toContain(PRIVATE_DETAIL);
-  });
-
   it('logout boundary contains a failure thrown by its catch handler', async () => {
     const hostile = new Proxy({}, { getPrototypeOf: () => { throw new Error(PRIVATE_DETAIL); } });
     auth.signOut.mockRejectedValue(hostile);
@@ -113,14 +80,6 @@ describe('auth failures do not expose provider exception details in HTTP respons
     expect(response.status).toBe(500);
     expect(JSON.stringify(await response.json())).not.toContain(PRIVATE_DETAIL);
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(PRIVATE_DETAIL);
-  });
-
-  it('register still returns the successful auth result', async () => {
-    const result = { user: { id: 'test-user' }, session: { access_token: 'authorized-session-token' } };
-    auth.signUp.mockResolvedValue({ data: result, error: null });
-    const response = await register(registration());
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(result);
   });
 
   it('logout still clears cookies and returns a non-cacheable success response', async () => {

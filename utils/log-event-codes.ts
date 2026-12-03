@@ -52,6 +52,7 @@ export const LOG_EVENT_CODES = [
   'auth.register.failed',
   'auth.register.post.unhandled',
   'auth.register.signup.failed',
+  'auth.review_login.post.unhandled',
   'auth.server.get_user.failed',
   'auth.server.withdrawal_check.failed',
   'auth.session.failed',
