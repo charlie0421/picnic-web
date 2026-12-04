@@ -8,7 +8,9 @@ const PAYMENT = 'web_33333333-3333-4333-8333-333333333333';
 const mocks = vi.hoisted(() => ({ auth: { user: null as null | { id: string }, userProfile: null as null | Record<string, boolean>,
   isInitialized: true },
   showLoginRequired: vi.fn(async () => false), withdrawn: vi.fn(async () => false), initialize: vi.fn(async () => true) }));
-vi.mock('@/stores/languageStore', () => ({ useLanguageStore: () => ({ t: (key: string) => key, currentLanguage: 'ko' }) }));
+// The real store syncs its language with the [lang] path segment, so the page URL decides the language here too.
+vi.mock('@/stores/languageStore', () => ({ useLanguageStore: () => ({ t: (key: string) => key,
+  currentLanguage: window.location.pathname.split('/')[1] }) }));
 vi.mock('@/lib/supabase/auth-provider', () => ({ useAuth: () => ({ ...mocks.auth, loadUserProfile: vi.fn() }) }));
 vi.mock('@/components/ui/Dialog', () => {
   const Dialog = function MockDialog({ isOpen, title, children, onClose }: any) {
@@ -21,7 +23,7 @@ vi.mock('@/hooks/useWithdrawalGuard', () => ({ useWithdrawalGuard: () => mocks.w
 vi.mock('@/components/common/StarCandyBalanceBox', () => ({ __esModule: true, default: () => <div /> }));
 vi.mock('@/components/client/star-candy/usePaymentPolling', () => ({ usePaymentPolling: () => ({ pendingPaymentId: null,
   setPendingPaymentId: vi.fn(), isVerifying: false, balanceBoxKey: 0, setStoredPaymentId: vi.fn() }) }));
-vi.mock('next/navigation', () => ({ usePathname: () => '/ko/star-candy', useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock('next/navigation', () => ({ usePathname: () => window.location.pathname, useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('next/image', () => ({ __esModule: true, default: ({ alt }: any) => <span aria-label={alt} /> }));
 vi.mock('framer-motion', () => ({ motion: {
   button: ({ children, whileHover: _h, whileTap: _t, ...props }: any) => <button {...props}>{children}</button>,
@@ -902,5 +904,70 @@ describe('star-candy PortOne administrator trial', () => {
     expect(screen.queryByRole('button', { name: /결제창.*열기/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'confirm_payment' })).toBeNull();
     expect(window.location.search).toBe('');
+  });
+});
+
+// Every language other than Korean shows the English card refund policy before consent.
+describe.each([
+  { lang: 'en', browserLanguage: 'en-US' },
+  { lang: 'ja', browserLanguage: 'ja-JP' },
+])('PortOne consent on the $lang storefront', ({ lang, browserLanguage }) => {
+  const spend = /If you use any of the paid or bonus star candy from that order, we may limit full cancellation for a change of mind/;
+  const expiry = /An unused bonus that expires automatically does not count as used\./;
+  beforeEach(() => {
+    window.history.replaceState(null, '', `/${lang}/star-candy`);
+    Object.defineProperty(window.navigator, 'language', { value: browserLanguage, configurable: true });
+  });
+  function expectEnglishRefundPolicy(consent: ReturnType<typeof within>) {
+    expect(consent.getByText(spend)).toBeVisible();
+    expect(consent.getByText(expiry)).toBeVisible();
+    expect(consent.queryByText(/자동 만료된 보너스/)).toBeNull();
+    const refundPolicy = consent.getByRole('link', { name: 'Web star candy refunds' });
+    expect(refundPolicy).toHaveAttribute('href', '/en/terms/star-candy-refunds');
+    expect(refundPolicy).toHaveAttribute('target', '_blank');
+    expect(consent.getByRole('checkbox')).toHaveProperty('checked', false);
+  }
+
+  it('shows the English policy in the hosted purchase consent without an order or provider request', async () => {
+    enableHosted();
+    const calls = server();
+    const buy = await renderPresenter();
+    fireEvent.click(screen.getByText('Port One'));
+    await waitFor(() => expect(buy.disabled).toBe(false));
+    fireEvent.click(buy);
+    const consent = within(await screen.findByRole('dialog', { name: 'Star candy payment consent' }));
+    expect(consent.getByText('Star 100')).toBeVisible();
+    expect(consent.getByText('1,000 KRW')).toBeVisible();
+    expectEnglishRefundPolicy(consent);
+    const confirm = consent.getByRole('button', { name: 'confirm_payment' });
+    expect(confirm).toBeDisabled();
+
+    fireEvent.click(consent.getByRole('checkbox'));
+    expect(confirm).toBeEnabled();
+    expect(calls).toEqual([]);
+    expect(mocks.initialize).not.toHaveBeenCalled();
+    expect((window as any).PortOne.requestPayment).not.toHaveBeenCalled();
+  });
+
+  it('shows the English policy in the review-only consent without opening the TEST window', async () => {
+    enableHosted();
+    const calls = server();
+    mocks.auth.userProfile = { is_admin: false, is_super_admin: false };
+    const { StarCandyProductsPresenter } = await import('@/components/client/star-candy/StarCandyProductsPresenter');
+    render(<StarCandyProductsPresenter products={products} error={null} reviewerId={mocks.auth.user!.id} />);
+    expect(screen.getByText('Review account · Open the Korean card payment window in KRW.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'star_candy_purchase' }));
+    const consent = within(await screen.findByRole('dialog', { name: 'Star candy payment consent' }));
+    expect(consent.getByText('Star 100 · 1,000 KRW')).toBeVisible();
+    expectEnglishRefundPolicy(consent);
+    const open = consent.getByRole('button', { name: 'Open TEST payment window' });
+    expect(open).toBeDisabled();
+
+    fireEvent.click(consent.getByRole('checkbox'));
+    expect(open).toBeEnabled();
+    expect(reviewAction).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(mocks.initialize).not.toHaveBeenCalled();
+    expect((window as any).PortOne.requestPayment).not.toHaveBeenCalled();
   });
 });

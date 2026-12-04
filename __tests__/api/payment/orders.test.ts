@@ -127,6 +127,16 @@ describe('POST /api/payment/orders', () => {
     expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
+  it('refuses the designated payment reviewer even with a stale admin profile, before the service RPC', async () => {
+    vi.stubEnv('PORTONE_REVIEWER_USER_ID', mocks.user);
+    // The beforeEach profile still says is_admin=true, and the auth metadata claims admin too.
+    const response = await request();
+    expect(response.status).toBe(403); privateResponse(response);
+    expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
+    expect(mocks.getUser).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.logs).not.toHaveBeenCalled(); expect(mocks.warns).not.toHaveBeenCalled();
+  });
   it('does not accept PayPal through the PortOne order endpoint', async () => {
     const response = await request(JSON.stringify({ ...input, provider: 'paypal', billingCountry: 'US' }));
     expect(response.status).toBe(400);
