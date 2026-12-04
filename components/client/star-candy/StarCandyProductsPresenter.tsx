@@ -23,6 +23,9 @@ import {
 } from './star-candy-utils';
 import { usePaymentPolling } from './usePaymentPolling';
 import { usePaymentHandlers } from './usePaymentHandlers';
+import { PayPalCheckout } from './PayPalCheckout';
+import { PortOneTestCheckout } from './PortOneTestCheckout';
+import { isLocalPortOneDatabase } from '@/lib/payment/portone-test-local';
 import { PortOneReviewWindow } from './PortOneReviewWindow';
 import { PortOneHostedCheckout } from './PortOneHostedCheckout';
 import styles from './PortOneHostedCheckout.module.css';
@@ -48,6 +51,10 @@ export function StarCandyProductsPresenter({
   const { user, userProfile, loadUserProfile, isInitialized } = useAuth();
   const isAdmin = isAdminProfile(userProfile);
   const hostedCheckoutAllowed = PORTONE_HOSTED_CHECKOUT_ENABLED && userProfile?.is_admin === true;
+  const [portOneSelection, setPortOneSelection] = useState<{actor: string; product: string} | null>(null);
+  const portOneTestAvailable = user && user.id !== reviewerId && isAdmin && process.env.NODE_ENV !== 'production' &&
+    process.env.NEXT_PUBLIC_PORTONE_TEST_CHECKOUT_ENABLED === 'true' &&
+    isLocalPortOneDatabase(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
   const reviewOnly = Boolean(PORTONE_HOSTED_CHECKOUT_ENABLED && user && user.id === reviewerId);
@@ -82,6 +89,8 @@ export function StarCandyProductsPresenter({
     getCurrentPrice,
     getCurrentCurrency,
     processingProductId,
+    payPalProductId,
+    closePayPalCheckout,
     portOneHostedProductId,
     closePortOneHostedCheckout,
   } = usePaymentHandlers({
@@ -320,7 +329,8 @@ export function StarCandyProductsPresenter({
                     t('star_candy_purchase')
                   )}
                 </button>
-
+                {portOneTestAvailable && <button type="button" disabled={showHostedCheckout} className="mt-3 w-full rounded-lg border py-2"
+                  onClick={() => setPortOneSelection({actor:user.id, product:product.id})}>포트원 관리자 테스트</button>}
               </div>
             </motion.div>
           );
@@ -391,6 +401,13 @@ export function StarCandyProductsPresenter({
           <li>• {t('star_candy_notice_3')}</li>
         </ul>
       </div>
+
+      {portOneTestAvailable && portOneSelection?.actor === user.id &&
+        <PortOneTestCheckout key={user.id} userId={user.id} productId={portOneSelection.product} onClose={() => setPortOneSelection(null)} />}
+      {user && isAdmin && payPalProductId && (
+        <PayPalCheckout key={user.id} userId={user.id} productId={payPalProductId}
+          language={currentLanguage} t={t} onClose={closePayPalCheckout} />
+      )}
 
       {/* 결제 검증 중 펄스 애니메이션 오버레이 */}
       {isVerifying && (

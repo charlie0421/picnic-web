@@ -127,10 +127,20 @@ describe('POST /api/payment/orders', () => {
     expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
-  it('does not accept PayPal through the PortOne order endpoint', async () => {
+  it('creates a PayPal order without consulting PortOne trial eligibility', async () => {
+    mocks.hosted = false;
+    const result = rpcData();
+    Object.assign(result.quote, { provider: 'PAYPAL', billing_country: 'US', currency: 'USD', environment: 'SANDBOX' });
+    data = result;
     const response = await request(JSON.stringify({ ...input, provider: 'paypal', billingCountry: 'US' }));
-    expect(response.status).toBe(400);
-    expect(mocks.getUser).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(mocks.profile).not.toHaveBeenCalled();
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).p_provider).toBe('PAYPAL');
+  });
+  it.each(['paypal', 'portone'])('keeps the review-window account out of %s orders', async provider => {
+    vi.stubEnv('PORTONE_REVIEWER_USER_ID', mocks.user!);
+    const response = await request(JSON.stringify({ ...input, provider }));
+    expect(response.status).toBe(403);
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
   it('keeps order creation closed even for admins while the hosted flag is off', async () => {
