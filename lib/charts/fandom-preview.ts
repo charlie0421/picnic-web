@@ -209,16 +209,12 @@ export function sampleFandom(req: FandomRequest) {
         seed = Number(subject.id),
         buyers = Math.round(m.buyers * reach),
         viewers = Math.floor(m.voters * 0.65 * reach),
-        watch = 33 + (seed % 9),
         units = 28 + (seed % 13),
         usd = (count: number) => [{ currency: 'USD', amount: (count * 4.79).toFixed(2) }];
     const metrics = {
-        viewers: n(viewers),
-        watch_seconds: n(viewers * watch),
-        avg_watch_seconds: n(watch),
+        viewers: f.country === 'ALL' ? n(viewers) : undefined,
         buyers: n(buyers),
         repeat_pct: n(Math.round((17 + profile.buyRate * 40) * 10) / 10),
-        ad_conversion_pct: n(Math.round((4 + profile.buyRate * 20) * 10) / 10),
         ...(!linked && {
             fans: f.country === 'ALL' ? n(Math.round(m.voters * 1.65)) : undefined,
             voters: n(m.voters),
@@ -247,9 +243,6 @@ export function sampleFandom(req: FandomRequest) {
                       paid_units: n(r.buyers * units),
                       net_amounts: usd(r.buyers),
                   })),
-            ad_markets: linked
-                ? []
-                : m.rows.map((r) => ({ country: r.country, viewers: n(Math.floor(r.voters * 0.65)) })),
             net_amounts: usd(buyers),
             repeat_intervals: [
                 { band: 'under_1d', count: n(Math.floor(buyers * 0.056)) },

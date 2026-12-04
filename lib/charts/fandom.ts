@@ -7,13 +7,10 @@ export const fandomMetrics = [
     'purchaser_voters',
     'votes',
     'viewers',
-    'watch_seconds',
-    'avg_watch_seconds',
     'paid_units',
     'returning_pct',
     'buyers',
     'repeat_pct',
-    'ad_conversion_pct',
 ] as const;
 export type FandomMetric = (typeof fandomMetrics)[number];
 export interface Subject {
@@ -55,7 +52,6 @@ export interface FandomReport {
         paid_units: ChartCell;
         net_amounts: Money[];
     }[];
-    ad_markets: { country: string; viewers: ChartCell }[];
     repeat_intervals: { band: string; count: ChartCell }[];
     net_amounts: Money[];
     campaigns: { id: string; name: string; shared: boolean }[];
@@ -200,7 +196,7 @@ function campaignWeek(raw: unknown) {
 function countryField(v: unknown) {
     return typeof v === 'string' && country.test(v) ? v : fail();
 }
-export function parseFandomReport(v: unknown, scope?: DetailOptions['scope']): FandomReport {
+export function parseFandomReport(v: unknown, scope?: DetailOptions['scope'], selectedCountry = 'ALL'): FandomReport {
     const r = obj(v),
         raw = obj(r.metrics ?? {}),
         bases = obj(r.metric_basis ?? {});
@@ -210,6 +206,7 @@ export function parseFandomReport(v: unknown, scope?: DetailOptions['scope']): F
     const metrics = Object.fromEntries(
         fandomMetrics.map((k) => [k, scope === 'fandom' && k === 'paid_units' ? none : cell(raw[k])]),
     ) as FandomReport['metrics'];
+    if (selectedCountry !== 'ALL') metrics.viewers = none;
     const metric_basis = Object.fromEntries(
         fandomMetrics
             .filter((k) => typeof bases[k] === 'string' && !(scope === 'fandom' && k === 'paid_units'))
@@ -247,10 +244,6 @@ export function parseFandomReport(v: unknown, scope?: DetailOptions['scope']): F
         report_period: r.report_period == null ? null : period(r.report_period),
         country_basis: r.country_basis == null ? null : field(r.country_basis, 100),
         series_basis: r.series_basis == null ? null : field(r.series_basis, 100),
-        ad_markets: array(r.ad_markets, 260).map((v) => {
-            const m = obj(v);
-            return { country: countryField(m.country), viewers: cell(m.viewers) };
-        }),
         repeat_intervals: array(r.repeat_intervals, 10).map((v) => {
             const m = obj(v);
             return { band: field(m.band, 40), count: cell(m.count) };
