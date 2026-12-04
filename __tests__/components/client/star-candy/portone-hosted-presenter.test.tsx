@@ -110,6 +110,7 @@ describe('star-candy PortOne administrator trial', () => {
     render(<StarCandyProductsPresenter products={products} error={null} reviewerId={mocks.auth.user!.id} />);
     fireEvent.click(screen.getByRole('button', { name:'star_candy_purchase' }));
     const consent = await screen.findByRole('dialog');
+    expect(within(consent).getByText(/자동 만료된 보너스는 사용량에 포함하지 않습니다/)).toBeVisible();
     fireEvent.click(within(consent).getByRole('checkbox'));
     fireEvent.click(within(consent).getByRole('button', { name:'TEST 결제창 열기' }));
     await waitFor(() => expect(sdkRequest).toHaveBeenCalledTimes(1));
@@ -189,6 +190,8 @@ describe('star-candy PortOne administrator trial', () => {
     expect(consent.getByText('Star 100')).toBeTruthy();
     expect(consent.getByText('1,000원')).toBeTruthy();
     expect(consent.getByText(/일부라도 사용하면.*단순 변심/)).toBeVisible();
+    expect(consent.getByText(/자동 만료된 보너스는 사용량에 포함하지 않습니다/)).toBeVisible();
+    expect(consent.getByText(/청약철회 기간이 지나면 단순 변심에 따른 전액 취소가 제한될 수 있습니다/)).toBeVisible();
     const refundPolicy = consent.getByRole('link', { name: '웹 별사탕 환불 안내' });
     expect(refundPolicy).toHaveAttribute('href', '/ko/terms/star-candy-refunds');
     expect(refundPolicy).toHaveAttribute('target', '_blank');
