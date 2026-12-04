@@ -81,9 +81,9 @@ export async function POST(request: NextRequest) {
       const context = (error as { context?: Response }).context;
       let body: unknown;
       try { body = context ? await context.json() : undefined; } catch { body = undefined; }
-      const mapped = mapVoteEdgeError(context?.status, body);
-      console.error('[/api/vote/submit] voting-v2 error:', mapped.status, mapped.error);
-      return NextResponse.json({ error: mapped.error }, { status: mapped.status });
+      const { status, ...responseBody } = mapVoteEdgeError(context?.status, body);
+      console.error('[/api/vote/submit] voting-v2 error:', status, responseBody.code ?? responseBody.error);
+      return NextResponse.json(responseBody, { status });
     }
 
     return NextResponse.json({ success: true, data });

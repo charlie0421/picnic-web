@@ -61,6 +61,31 @@ describe('POST /api/vote/submit 잔액 판정은 서버(voting-v2) 전결', () =
     expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
+  it('서버가 필수 동의를 요구하면 웹에 동의 화면을 열 수 있는 코드를 전달한다', async () => {
+    rpcMock.mockResolvedValue({
+      data: {
+        user_id: 'user-1', agreed: true,
+        terms: '2026-12-01T00:00:00Z', privacy: '2026-12-01T00:00:00Z',
+      },
+      error: null,
+    });
+    invokeMock.mockResolvedValue({
+      data: null,
+      error: {
+        context: Response.json({ code: 'REQUIRED_AGREEMENT' }, { status: 403 }),
+      },
+    });
+
+    const res = await POST(makeRequest({
+      vote_id: 1, vote_item_id: 10, amount: 5,
+      request_id: '22222222-2222-4222-8222-222222222222',
+    }));
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'REQUIRED_AGREEMENT' });
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
   it('커밋 후 잔액이 0이어도 같은 request_id 재시도는 Edge 까지 도달해 재생될 수 있다', async () => {
     // 사전 잔액검사가 남아 있으면 이 요청은 Edge 에 닿지 못하고 409 로 잘린다(멱등 재생 불가).
     invokeMock.mockResolvedValue({
