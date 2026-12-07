@@ -46,6 +46,11 @@ export const ROUTE_INVENTORY: Readonly<Record<string, RouteEntry>> = Object.free
   'app/api/qna/messages/route.ts': { kind: 'MEMBER', reason: '문의 메시지를 쓴다(D8).' },
   'app/actions/qna.ts': { kind: 'MEMBER', reason: '서버 액션: 문의 스레드를 만든다(D8).' },
   'lib/payment/portone-hosted/review-window.ts': { kind: 'MEMBER', reason: '서버 액션: 심사 계정의 TEST 결제창을 연다(결제 시작).' },
+  'app/api/kpop-chart/fandom/route.ts': {
+    kind: 'MEMBER',
+    reason:
+      '혼합 경로. 검색·공개 집계 분기는 세션 없이 답한다. 캠페인 목록·캠페인 보고서 분기는 회원 세션으로 비공개 캠페인 자료를 받으므로 판정한다.',
+  },
 
   // ── 결제 정산 ──
   'app/api/payment/orders/[orderId]/portone/hosted/confirm/route.ts': {
@@ -83,10 +88,6 @@ export const ROUTE_INVENTORY: Readonly<Record<string, RouteEntry>> = Object.free
   'app/api/banners/route.ts': { kind: 'PUBLIC', reason: '배너 콘텐츠.' },
   'app/api/popups/route.ts': { kind: 'PUBLIC', reason: '팝업 콘텐츠.' },
   'app/api/kpop-chart/route.ts': { kind: 'PUBLIC', reason: '공개 차트.' },
-  'app/api/kpop-chart/fandom/route.ts': {
-    kind: 'PUBLIC',
-    reason: '팬덤 집계. 캠페인 분기는 세션 토큰을 넘겨 RPC 가 권한을 정한다. 회원 개인 정보가 아니다.',
-  },
   'app/api/kpop-chart/business/route.ts': { kind: 'PUBLIC', reason: '비로그인 사업 문의 접수.' },
   'app/api/proxy-image/route.ts': { kind: 'PUBLIC', reason: '이미지 프록시.' },
   'app/api/qna/categories/route.ts': { kind: 'PUBLIC', reason: '문의 분류 목록.' },

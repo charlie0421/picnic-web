@@ -2,7 +2,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { middleware } from '@/middleware';
-import { AuthServer, Browser, nowSeconds, session, SITE, SUPABASE_URL, type FixtureAgreement } from '../helpers/auth-session-fixture';
+import { AuthServer, Browser, encoded, nowSeconds, session, SITE, STORAGE_KEY, SUPABASE_URL, type FixtureAgreement } from '../helpers/auth-session-fixture';
+
+// 실제 auth-js 로 만들 수 없는 getClaims 결과(던진 예외, 상태 없는 오류)만 바꾼다. 기본은 실제 클라이언트 그대로다.
+const claims = vi.hoisted(() => ({ override: null as null | (() => Promise<unknown>) }));
+vi.mock('@supabase/ssr', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@supabase/ssr')>();
+  return {
+    ...actual,
+    createServerClient: ((...args: Parameters<typeof actual.createServerClient>) => {
+      const client = actual.createServerClient(...args);
+      if (claims.override) (client.auth as unknown as { getClaims: () => Promise<unknown> }).getClaims = claims.override;
+      return client;
+    }) as typeof actual.createServerClient,
+  };
+});
 
 /**
  * PICNIC-3353 미들웨어 화면 판정. 실제 @supabase/ssr·auth-js 로 middleware 를 돌리고
@@ -52,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  claims.override = null;
 });
 
 describe('middleware required-agreement gate', () => {
@@ -318,6 +333,109 @@ describe('middleware required-agreement gate', () => {
       expect(server.agreementTokens).toEqual([]);
       expect(browser.hostSession()?.refresh_token).toBe('current');
     });
+
+    // 세션 없음·무효가 확실할 때만 로그인하지 않은 요청으로 통과시킨다. 그 밖은 모두 조회 실패다.
+    const expectUnavailable = async (browser: () => Browser) => {
+      const member = await visit(browser(), '/ko/mypage');
+      expect(member.status).toBe(307);
+      expect(locationOf(member)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fmypage&reason=unavailable');
+      expect(member.headers.get('cache-control')).toBe('private, no-store');
+      expect(passed(await visit(browser(), '/ko/vote'))).toBe(true);
+      const write = await visit(browser(), '/ko/vote', { method: 'POST' });
+      expect(write.status).toBe(503);
+      expect(write.headers.get('retry-after')).toBe('5');
+      expect(server.agreementTokens).toEqual([]);
+    };
+    const expectSignedOut = async (browser: () => Browser) => {
+      expect(passed(await visit(browser(), '/ko/mypage'))).toBe(true);
+      expect(passed(await visit(browser(), '/ko/vote'))).toBe(true);
+      expect(server.agreementTokens).toEqual([]);
+    };
+
+    it('AuthUnknownError (an unreadable Auth answer, no status) is unavailable', async () => {
+      start('current', 'agreed');
+      failUserCheck(async () => new Response('<html>bad gateway</html>', { status: 401, headers: { 'content-type': 'text/html' } }));
+      await expectUnavailable(signedIn);
+    });
+
+    it('an error without a status is unavailable', async () => {
+      start('current', 'agreed');
+      claims.override = async () => ({ data: null, error: { name: 'Error', message: 'jwks answer is not a key set' } });
+      await expectUnavailable(signedIn);
+    });
+
+    it('a thrown getClaims exception with a session cookie is unavailable', async () => {
+      start('current', 'agreed');
+      claims.override = async () => {
+        throw new TypeError('crypto.subtle.importKey failed');
+      };
+      await expectUnavailable(signedIn);
+    });
+
+    // 돌려받았다면 로그아웃으로 볼 오류도 던져졌다면 조회 실패다. thrown 인자가 빠지면 이 경우가 통과로 바뀐다.
+    it('a thrown error that would count as signed out if returned is still unavailable', async () => {
+      start('current', 'agreed');
+      claims.override = async () => {
+        throw Object.assign(new Error('x'), { name: 'AuthSessionMissingError', status: 400 });
+      };
+      const member = await visit(signedIn(), '/ko/mypage');
+      expect(member.status).toBe(307);
+      expect(locationOf(member)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fmypage&reason=unavailable');
+      const write = await visit(signedIn(), '/ko/vote', { method: 'POST' });
+      expect(write.status).toBe(503);
+      expect(write.headers.get('retry-after')).toBe('5');
+      expect((await write.json()).code).toBe('REQUIRED_AGREEMENT_UNAVAILABLE');
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('a thrown getClaims exception without a session cookie passes as before', async () => {
+      start(null, 'required');
+      claims.override = async () => {
+        throw new TypeError('crypto.subtle.importKey failed');
+      };
+      for (const [method, path] of [['GET', '/ko/mypage'], ['GET', '/ko/vote'], ['POST', '/ko/vote']]) {
+        const response = await visit(new Browser(), path, { method });
+        expect(passed(response)).toBe(true);
+      }
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('no error and no claims (a session cookie that holds no usable session) is signed out', async () => {
+      start('current', 'agreed');
+      const broken = () => {
+        const browser = new Browser();
+        browser.putCookie(STORAGE_KEY, encoded({ user: { id: 'x' } }), 'host');
+        return browser;
+      };
+      await expectSignedOut(broken);
+    });
+
+    it('AuthSessionMissingError (session_not_found) is signed out', async () => {
+      start('current', 'agreed');
+      failUserCheck(async () =>
+        new Response(JSON.stringify({ code: 'session_not_found', message: 'Session from session_id claim in JWT does not exist' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json', 'x-supabase-api-version': '2024-01-01' },
+        }),
+      );
+      await expectSignedOut(signedIn);
+    });
+
+    it('AuthInvalidJwtError (a malformed access token) is signed out', async () => {
+      start('current', 'agreed');
+      const malformed = () => {
+        const browser = new Browser();
+        browser.put({ ...session('current', future()), access_token: 'not-a-jwt' }, 'host');
+        return browser;
+      };
+      await expectSignedOut(malformed);
+    });
+
+    it('a rejected refresh token (HTTP 400) is signed out', async () => {
+      start('revoked-elsewhere', 'agreed');
+      await expectSignedOut(() => signedIn(past()));
+      expect(server.refreshed.length).toBeGreaterThan(0);
+    });
   });
 
   describe('the status read has a time limit', () => {
@@ -373,6 +491,18 @@ describe('middleware required-agreement gate', () => {
       expect(state.settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(passed(await pending)).toBe(true);
+    });
+
+    it('the 2000 ms limit replaces the 5000 ms server default: no second timer is left behind', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      start('current', 'agreed');
+      const statusSeen = hangStatus();
+      const pending = visit(signedIn(), '/ko/mypage');
+      await statusSeen;
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await pending).status).toBe(307);
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it('a read that answers in time decides as before and leaves no timer behind', async () => {

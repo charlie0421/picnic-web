@@ -9,6 +9,10 @@
 
 import { UserProfiles } from '@/types/interfaces';
 import { debugLog, type AuthStoreAccessor } from './auth-store-types';
+import { REQUIRED_AGREEMENT_UNAVAILABLE_CODE } from '@/lib/required-agreement/handle-required-agreement';
+
+// 서버가 세션을 거절한 401 의 code(lib/required-agreement/server.ts).
+const UNAUTHORIZED_CODE = 'UNAUTHORIZED';
 
 // ─── signOut ────────────────────────────────────────────
 
@@ -134,6 +138,12 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
         });
 
         if (response.status === 404 || response.status === 403) {
+          return null;
+        }
+
+        // 동의 관문의 거절(D12)에는 개발 환경 가짜 프로필도 만들지 않는다. 프로필이 있으면 회원 동작이 시작된다.
+        const refusalCode = (errorData as { code?: unknown } | null)?.code;
+        if (refusalCode === REQUIRED_AGREEMENT_UNAVAILABLE_CODE || refusalCode === UNAUTHORIZED_CODE) {
           return null;
         }
 

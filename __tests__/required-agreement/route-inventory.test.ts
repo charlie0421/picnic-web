@@ -95,6 +95,8 @@ describe('필수 동의 경로 분류표', () => {
     expect(kind('app/api/qna/messages/route.ts')).toBe('MEMBER');
     expect(kind('app/actions/qna.ts')).toBe('MEMBER');
     expect(kind('app/api/vote/submit/route.ts')).toBe('MEMBER');
+    // 캠페인 분기가 회원 세션으로 비공개 캠페인 자료를 받는 혼합 경로다.
+    expect(kind('app/api/kpop-chart/fandom/route.ts')).toBe('MEMBER');
   });
 
   it('/api/auth/* 는 모두 본인 권리 경로다', () => {

@@ -36,20 +36,34 @@ export function isPageGatePath(pathname: string): boolean {
   return agreementPathKind(pathname) !== 'exempt';
 }
 
-/** getClaims 오류가 Auth 일시 장애인지. 세션 없음·무효·만료 같은 오류는 아니다. */
-export function isTransientAuthError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
+/**
+ * getClaims 가 던지지 않고 돌려준 오류가 세션 없음·무효의 확실한 근거인지.
+ * 오류 없음, AuthSessionMissingError·AuthInvalidJwtError, 408·429 를 뺀 4xx(거절된 refresh token 등)만 그렇다.
+ * 그 밖(상태 없는 오류, AuthUnknownError, AuthRetryableFetchError, 5xx)은 로그인 상태를 모르는 것이다.
+ */
+export function isDefinitelySignedOut(error: unknown): boolean {
+  if (error === null || error === undefined) return true;
+  if (typeof error !== 'object') return false;
   const { name, status } = error as { name?: unknown; status?: unknown };
-  if (name === 'AuthRetryableFetchError') return true;
-  return typeof status === 'number' && (status === 0 || status === 408 || status === 429 || status >= 500);
+  // 이름이 장애를 말하면 상태 값과 관계없이 모르는 것이다.
+  if (name === 'AuthRetryableFetchError' || name === 'AuthUnknownError') return false;
+  if (name === 'AuthSessionMissingError' || name === 'AuthInvalidJwtError') return true;
+  return typeof status === 'number' && status >= 400 && status <= 499 && status !== 408 && status !== 429;
 }
 
 /**
- * 검증된 사용자가 없을 때의 판정 값. 세션 쿠키가 있는데 Auth 가 일시 장애면 로그인 상태를 모르는 것이다.
+ * 검증된 사용자가 없을 때의 판정 값. 세션 쿠키가 있는데 세션 없음이 확실하지 않으면 로그인 상태를 모르는 것이다.
  * 이때 통과시키면 회원 화면이 서버에서 다시 사용자를 읽어 동의 확인 없이 그린다(D3). null 이면 지금처럼 통과다.
+ * thrown: getClaims 가 예외를 던졌다. 이름·상태와 관계없이 모르는 것으로 본다.
  */
-export function claimsFailureGate(input: { error: unknown; hasSessionCookie: boolean; pathname: string }): AgreementGate | null {
-  if (!input.hasSessionCookie || !isTransientAuthError(input.error) || !isPageGatePath(input.pathname)) return null;
+export function claimsFailureGate(input: {
+  error: unknown;
+  thrown?: boolean;
+  hasSessionCookie: boolean;
+  pathname: string;
+}): AgreementGate | null {
+  if (!input.hasSessionCookie || !isPageGatePath(input.pathname)) return null;
+  if (!input.thrown && isDefinitelySignedOut(input.error)) return null;
   return 'unavailable';
 }
 

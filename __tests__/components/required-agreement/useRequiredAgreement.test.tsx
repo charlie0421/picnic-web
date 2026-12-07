@@ -15,10 +15,10 @@ vi.mock('@/lib/required-agreement/client', async (importOriginal) => {
 });
 
 const readBrowserIdentity = vi.fn();
-const signOutLocalIfCurrent = vi.fn();
+const clearSessionIfCurrent = vi.fn();
 vi.mock('@/lib/required-agreement/browser-identity', () => ({
   readBrowserIdentity: () => readBrowserIdentity(),
-  signOutLocalIfCurrent: (key: string) => signOutLocalIfCurrent(key),
+  clearSessionIfCurrent: (key: string) => clearSessionIfCurrent(key),
 }));
 
 vi.mock('@/lib/required-agreement/browser-transport', () => ({
@@ -47,12 +47,12 @@ beforeEach(() => {
   readStatus.mockReset();
   submit.mockReset();
   readBrowserIdentity.mockReset();
-  signOutLocalIfCurrent.mockReset();
+  clearSessionIfCurrent.mockReset();
   replace.mockReset();
   fetchMock.mockReset();
   readBrowserIdentity.mockResolvedValue(identity());
   readStatus.mockResolvedValue(pending());
-  signOutLocalIfCurrent.mockResolvedValue(true);
+  clearSessionIfCurrent.mockReturnValue('cleared');
   fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
   vi.stubGlobal('fetch', fetchMock);
   Object.defineProperty(window, 'location', {
@@ -118,6 +118,6 @@ describe('useRequiredAgreement — 사용자가 본 신원에 묶인 동작', ()
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
-    expect(signOutLocalIfCurrent).not.toHaveBeenCalled();
+    expect(clearSessionIfCurrent).not.toHaveBeenCalled();
   });
 });

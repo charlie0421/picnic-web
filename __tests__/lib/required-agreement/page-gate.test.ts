@@ -149,24 +149,50 @@ describe('claimsFailureGate — 검증된 사용자가 없을 때', () => {
     ['status 429', apiError(429)],
     ['status 500', apiError(500)],
     ['status 503', apiError(503)],
-  ])('세션 쿠키가 있고 일시 장애(%s)면 unavailable', (_label, error) => {
+    // 세션이 없다는 확실한 근거가 아니면 로그인 상태를 모르는 것이다.
+    ['상태 없는 값', { name: 'Error' }],
+    ['AuthUnknownError(상태 없음)', Object.assign(new Error('Unexpected token <'), { name: 'AuthUnknownError', status: undefined })],
+    ['AuthUnknownError(4xx 상태)', Object.assign(new Error('bad'), { name: 'AuthUnknownError', status: 401 })],
+    ['AuthRetryableFetchError(4xx 상태)', Object.assign(new Error('bad'), { name: 'AuthRetryableFetchError', status: 400 })],
+    ['TypeError', new TypeError('crypto failed')],
+    ['문자열 상태', Object.assign(new Error('x'), { status: '401' })],
+    ['객체가 아닌 값', 'boom'],
+  ])('세션 쿠키가 있고 세션 없음이 확실하지 않으면(%s) unavailable', (_label, error) => {
     expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/mypage' })).toBe('unavailable');
     expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/vote' })).toBe('unavailable');
   });
 
   it.each([
-    ['세션 없음', Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400 })],
-    ['무효 토큰', apiError(401)],
-    ['권한 없음', apiError(403)],
-    ['만료 JWT', Object.assign(new Error('JWT has expired'), { name: 'AuthInvalidJwtError', status: 400 })],
-    ['오류 없음', null],
-    ['상태 없는 값', { name: 'Error' }],
-  ])('일시 장애가 아니면(%s) 판정하지 않는다', (_label, error) => {
-    expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/mypage' })).toBeNull();
+    ['AuthApiError 401', apiError(401)],
+    ['AuthSessionMissingError', Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400 })],
+    ['AuthInvalidJwtError', Object.assign(new Error('Invalid JWT structure'), { name: 'AuthInvalidJwtError', status: 400 })],
+  ])('getClaims 가 던진 예외는(%s) 이름·상태와 관계없이 unavailable', (_label, error) => {
+    expect(claimsFailureGate({ error, thrown: true, hasSessionCookie: true, pathname: '/ko/mypage' })).toBe('unavailable');
+    expect(claimsFailureGate({ error, thrown: true, hasSessionCookie: true, pathname: '/ko/vote' })).toBe('unavailable');
   });
 
-  it('세션 쿠키가 없으면 일시 장애여도 판정하지 않는다', () => {
-    expect(claimsFailureGate({ error: retryable, hasSessionCookie: false, pathname: '/ko/mypage' })).toBeNull();
+  it.each([
+    ['세션 없음', Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400 })],
+    ['세션 없음(상태 없음)', { name: 'AuthSessionMissingError' }],
+    ['무효 토큰', apiError(401)],
+    ['권한 없음', apiError(403)],
+    ['거절된 refresh token', apiError(400)],
+    ['status 404', apiError(404)],
+    ['status 422', apiError(422)],
+    ['만료 JWT', Object.assign(new Error('JWT has expired'), { name: 'AuthInvalidJwtError', status: 400 })],
+    ['오류 없음', null],
+    ['오류 없음(undefined)', undefined],
+  ])('세션이 없거나 무효임이 확실하면(%s) 판정하지 않는다', (_label, error) => {
+    expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/mypage' })).toBeNull();
+    expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/vote' })).toBeNull();
+  });
+
+  it.each([
+    ['일시 장애', retryable, false],
+    ['상태 없는 값', { name: 'Error' }, false],
+    ['던진 예외', new TypeError('crypto failed'), true],
+  ])('세션 쿠키가 없으면(%s) 판정하지 않는다', (_label, error, thrown) => {
+    expect(claimsFailureGate({ error, thrown, hasSessionCookie: false, pathname: '/ko/mypage' })).toBeNull();
   });
 
   it.each(['/ko/terms', '/ko/required-agreement', '/supabase-proxy/auth/v1/user', '/_next/data/x.json'])(

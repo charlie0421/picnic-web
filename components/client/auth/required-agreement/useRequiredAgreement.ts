@@ -11,8 +11,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { browserAgreementTransport } from '@/lib/required-agreement/browser-transport';
 import {
+  clearSessionIfCurrent,
   readBrowserIdentity,
-  signOutLocalIfCurrent,
   type BrowserAgreementIdentity,
 } from '@/lib/required-agreement/browser-identity';
 import {
@@ -418,9 +418,17 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
       outcome = 'unknown';
     }
     if (outcome === 'deleted') {
-      // 계정은 이미 삭제됐다. 이 브라우저의 세션이 아직 그 세션일 때만 지운다.
-      await signOutLocalIfCurrent(key);
-      window.location.replace(loginPath);
+      // 계정은 이미 삭제됐다. 이 브라우저의 세션이 아직 그 세션일 때만 지운다(대조와 삭제를 한 동기 단계에서).
+      if (clearSessionIfCurrent(key) !== 'other') {
+        window.location.replace(loginPath);
+        return;
+      }
+      // 그 사이 다른 계정(또는 다른 세션)으로 로그인했다. 로그인으로 보내지 않고 그 신원의 상태를 보여 준다.
+      release(lock);
+      if (!mountedRef.current || identityRef.current?.key !== key) return;
+      setWithdrawOpen(false);
+      setWithdrawAck(false);
+      void refresh({ afterSessionChange: true });
       return;
     }
     release(lock);

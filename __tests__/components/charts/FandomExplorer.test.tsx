@@ -13,7 +13,15 @@ vi.mock('next/navigation', () => ({
     usePathname: () => '/en/charts/artists',
     useRouter: () => ({ push: vi.fn() }),
 }));
-afterEach(() => vi.unstubAllGlobals());
+const redirectMock = vi.fn();
+vi.mock('@/lib/required-agreement/handle-required-agreement', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/required-agreement/handle-required-agreement')>()),
+    redirectToRequiredAgreement: (...args: unknown[]) => redirectMock(...args),
+}));
+afterEach(() => {
+    vi.unstubAllGlobals();
+    redirectMock.mockReset();
+});
 
 it.each([true, false])('rejects a search result from the other data source (preview=%s)', async (preview) => {
     const subject = { entity: 'group', id: '11', name: { en: 'Unmatched source' }, group_name: null };
@@ -114,5 +122,47 @@ it('shows the investor preview without the activity history, like the public pag
     await screen.findByRole('heading', { name: en.kpop_fandom.marketValue });
     expect(screen.queryByRole('heading', { name: en.kpop_fandom.history })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Ad viewing markets' })).toBeNull();
+    search = new URLSearchParams();
+});
+
+// PICNIC-3353: 캠페인 목록이 동의 전 회원에게 403 REQUIRED_AGREEMENT 로 답한다.
+// chart.picnic.fan 은 페이지 게이트를 거치지 않으므로 이 화면이 직접 동의 화면으로 보내야 한다.
+const campaignList = { id: '11', entity: 'artist', country: 'ALL', days: '30', mode: 'direct', scope: 'campaign' };
+const renderCampaignList = (answer: () => Response) => {
+    search = new URLSearchParams(campaignList);
+    const fetchMock = vi.fn(async () => answer());
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={false} />);
+    return fetchMock;
+};
+
+it('sends a member who has not agreed to the agreement screen once, without the forbidden text', async () => {
+    const fetchMock = renderCampaignList(() =>
+        Response.json({ success: false, error: 'agree first', code: 'REQUIRED_AGREEMENT' }, { status: 403 }),
+    );
+    await vi.waitFor(() => expect(redirectMock).toHaveBeenCalledTimes(1));
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(redirectMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
+    expect(screen.queryByText(en.kpop_dashboard.error, { exact: false })).toBeNull();
+    search = new URLSearchParams();
+});
+
+it('keeps the forbidden text for a caller without campaign access', async () => {
+    renderCampaignList(() => Response.json({ error: 'forbidden' }, { status: 403 }));
+    await screen.findByText(en.kpop_fandom.forbidden, { exact: false });
+    expect(screen.getByRole('link', { name: en.kpop_dashboard.b2bAction })).toBeInTheDocument();
+    expect(redirectMock).not.toHaveBeenCalled();
+    search = new URLSearchParams();
+});
+
+it('shows the usual retry state when the agreement status cannot be read', async () => {
+    renderCampaignList(() =>
+        Response.json({ success: false, error: 'unavailable', code: 'REQUIRED_AGREEMENT_UNAVAILABLE' }, { status: 503 }),
+    );
+    await screen.findByRole('button', { name: en.kpop_dashboard.error + ' · ' + en.kpop_dashboard.retry });
+    expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
+    expect(redirectMock).not.toHaveBeenCalled();
     search = new URLSearchParams();
 });

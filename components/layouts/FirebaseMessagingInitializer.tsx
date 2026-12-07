@@ -82,9 +82,15 @@ export default function FirebaseMessagingInitializer() {
         try {
           // 프로필을 확인한 회원의 세션일 때만 등록한다. 예전처럼 SIGNED_IN 을 기다려 등록하지 않는다.
           // 새 로그인은 프로필이 로드된 뒤 이 효과가 다시 실행되어 등록한다.
-          const session = await supabase.auth.getSession();
-          if (!cancelled && session.data.session?.user?.id === memberId) {
-            await supabase.functions.invoke('register-push-token', { body: { platform: 'web', token } });
+          const session = (await supabase.auth.getSession()).data.session;
+          // SDK 는 호출 시점에 세션을 다시 읽어 토큰을 붙인다. 그사이 다른 탭이 회원을 바꿔도
+          // 확인한 회원으로만 등록되게 확인한 세션의 토큰을 직접 싣는다.
+          const accessToken = session?.access_token;
+          if (!cancelled && session?.user?.id === memberId && accessToken) {
+            await supabase.functions.invoke('register-push-token', {
+              body: { platform: 'web', token },
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
           }
         } catch (error) {
           console.warn('[FCM] token register failed', error);

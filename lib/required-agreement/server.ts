@@ -26,7 +26,30 @@ type RpcCapable = {
  */
 export type AgreementGate = 'agreed' | 'required' | 'unavailable' | 'session-expired' | 'forbidden';
 
-export async function readAgreementGate(supabase: RpcCapable, userId: string): Promise<AgreementGate> {
+// 상태 RPC 가 답하지 않아도 회원 API 가 503 으로 끝나게 하는 기본 시간 제한.
+export const AGREEMENT_READ_TIMEOUT_MS = 5000;
+
+/** timeoutMs 안에 답이 없으면 unavailable. 던지지 않는다. */
+export async function readAgreementGate(
+  supabase: RpcCapable,
+  userId: string,
+  options: { timeoutMs?: number } = {},
+): Promise<AgreementGate> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<AgreementGate>((resolve) => {
+    timer = setTimeout(() => {
+      console.error('[required-agreement] 동의 상태 조회 시간 초과');
+      resolve('unavailable');
+    }, options.timeoutMs ?? AGREEMENT_READ_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([readAgreementGateOnce(supabase, userId), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readAgreementGateOnce(supabase: RpcCapable, userId: string): Promise<AgreementGate> {
   try {
     const { data, error } = await supabase.rpc(REQUIRED_AGREEMENT_STATUS_RPC);
     if (error) {
@@ -93,6 +116,7 @@ export function agreementGateResponse(gate: AgreementGate): NextResponse | null 
 export async function requireAgreementForUser(
   supabase: RpcCapable,
   userId: string,
+  options?: { timeoutMs?: number },
 ): Promise<NextResponse | null> {
-  return agreementGateResponse(await readAgreementGate(supabase, userId));
+  return agreementGateResponse(await readAgreementGate(supabase, userId, options));
 }

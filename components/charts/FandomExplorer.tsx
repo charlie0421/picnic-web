@@ -16,6 +16,10 @@ import type { ChartCell } from '@/lib/charts/contract';
 import type { ChartCopy } from '@/lib/charts/copy';
 import type { FandomCopy } from '@/lib/charts/fandom-copy';
 import { PREVIEW_SHOWCASE } from '@/lib/charts/preview-showcase';
+import {
+    isRequiredAgreementResponse,
+    redirectToRequiredAgreement,
+} from '@/lib/required-agreement/handle-required-agreement';
 import styles from './fandom.module.css';
 
 type Props = { locale: string; chart: ChartCopy; copy: FandomCopy; preview: boolean };
@@ -62,8 +66,13 @@ function useProjection<T>(query: string, parse: (raw: unknown) => T, preview: bo
                     credentials: 'same-origin',
                 });
                 if (!r.ok) {
-                    if (active && document.visibilityState !== 'hidden')
-                        setState({ key: query, error: r.status });
+                    // 필수 약관 동의 전(PICNIC-3353): 차트 호스트는 화면 판정이 없어 여기서 동의 화면으로 보낸다.
+                    // 권한 없음 문구를 띄우거나 다시 요청하지 않는다. JSON 이 아닌 403 은 평소 경로다.
+                    const body = r.status === 403 ? await r.json().catch(() => undefined) : undefined;
+                    if (active && document.visibilityState !== 'hidden') {
+                        if (isRequiredAgreementResponse(r.status, body)) redirectToRequiredAgreement();
+                        else setState({ key: query, error: r.status });
+                    }
                     return;
                 }
                 if (preview !== (r.headers.get('X-Picnic-Data') === 'synthetic'))

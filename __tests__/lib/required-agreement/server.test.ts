@@ -190,6 +190,57 @@ describe('requireAgreementForUser', () => {
   });
 });
 
+describe('조회 시간 제한', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // 답하지 않는 상태 RPC.
+  const hanging = () => ({ rpc: vi.fn(() => new Promise<Reply>(() => {})) });
+  const settledFlag = (promise: Promise<unknown>) => {
+    const state = { settled: false, value: undefined as unknown };
+    promise.then((value) => { state.settled = true; state.value = value; });
+    return state;
+  };
+
+  it('RPC 가 답하지 않으면 5000 ms 에 unavailable', async () => {
+    const state = settledFlag(readAgreementGate(hanging(), USER_ID));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(state.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.value).toBe('unavailable');
+  });
+
+  it('timeoutMs 로 시간 제한을 바꿀 수 있다', async () => {
+    const state = settledFlag(readAgreementGate(hanging(), USER_ID, { timeoutMs: 2000 }));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(state.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.value).toBe('unavailable');
+  });
+
+  it('requireAgreementForUser 는 5000 ms 에 Retry-After 가 있는 503 을 돌려준다', async () => {
+    const pending = requireAgreementForUser(hanging(), USER_ID);
+    const state = settledFlag(pending);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(state.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await pending;
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('retry-after')).toBe('5');
+    expect((await response!.json()).code).toBe('REQUIRED_AGREEMENT_UNAVAILABLE');
+  });
+
+  it('제때 답한 조회는 타이머를 남기지 않는다', async () => {
+    await expect(readAgreementGate(client(ok()), USER_ID)).resolves.toBe('agreed');
+    await expect(readAgreementGate(client(new TypeError('fetch failed')), USER_ID)).resolves.toBe('unavailable');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('모듈 경계', () => {
   it('server.ts 는 next/headers 와 service_role 을 쓰지 않는다 (미들웨어가 임포트한다)', () => {
     const source = readFileSync(path.join(process.cwd(), 'lib/required-agreement/server.ts'), 'utf8');

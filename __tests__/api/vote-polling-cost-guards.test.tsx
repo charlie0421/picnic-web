@@ -31,6 +31,14 @@ vi.mock('@/lib/supabase/client', () => ({
   }),
 }));
 
+// 개인 투표 기록 읽기는 회원 프로필이 로드된 뒤에만 한다(PICNIC-3353 D12). 프로필은 인증 저장소에서 읽는다.
+const authStoreMocks = vi.hoisted(() => ({
+  state: { userProfile: null as { id: string } | null },
+}));
+vi.mock('@/lib/supabase/auth-store', () => ({
+  AuthStore: { getInstance: () => ({ getState: () => authStoreMocks.state }) },
+}));
+
 const baseVote = {
   id: 295,
   start_at: '2020-01-01T00:00:00.000Z',
@@ -93,6 +101,7 @@ describe('useVotePolling cost guards', () => {
     });
     supabaseMocks.authGetUser.mockResolvedValue({ data: { user: null }, error: null });
     supabaseMocks.votePickReturns.mockResolvedValue({ data: [], error: null });
+    authStoreMocks.state = { userProfile: null };
     vi.stubGlobal('fetch', vi.fn().mockImplementation(okResponse));
   });
 
@@ -373,6 +382,7 @@ describe('useVotePolling cost guards', () => {
   });
 
   it('uses a user resolved after mount without restarting the polling effect', async () => {
+    authStoreMocks.state = { userProfile: { id: 'user-1' } };
     let resolveUser!: (value: unknown) => void;
     supabaseMocks.authGetUser.mockReturnValue(
       new Promise((resolve) => {
@@ -398,6 +408,70 @@ describe('useVotePolling cost guards', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(supabaseMocks.from).toHaveBeenCalledWith('vote_pick');
     expect(supabaseMocks.votePickAbortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+  });
+
+  describe('PICNIC-3353 D12: 개인 투표 기록은 회원 프로필이 로드된 뒤에만 읽는다', () => {
+    it('로그인했지만 프로필이 없으면 vote_pick 을 읽지 않고 공개 데이터는 그대로 갱신한다', async () => {
+      supabaseMocks.authGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+      vi.mocked(fetch).mockImplementation(() =>
+        new Response(
+          JSON.stringify({ vote: { ...baseVote, vote_item: [{ id: 7, vote_total: 3 }] }, rewards: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      const { result } = renderPolling();
+      await flushAsyncWork();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(result.current.voteItems.map((item) => item.id)).toEqual([7]);
+      expect(result.current.lastPollingUpdate).not.toBeNull();
+      expect(result.current.pollingErrorCount).toBe(0);
+      expect(supabaseMocks.from).not.toHaveBeenCalled();
+      expect(result.current.userVote).toBeNull();
+    });
+
+    it('다른 사용자의 프로필이 남아 있으면 vote_pick 을 읽지 않는다', async () => {
+      supabaseMocks.authGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+      authStoreMocks.state = { userProfile: { id: 'user-2' } };
+      renderPolling();
+      await flushAsyncWork();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(supabaseMocks.from).not.toHaveBeenCalled();
+    });
+
+    it('프로필이 나중에 로드되면 다음 폴링이 개인 투표 기록을 읽는다', async () => {
+      supabaseMocks.authGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+      supabaseMocks.votePickReturns.mockResolvedValue({
+        data: [{ vote_item_id: 7, amount: 5, created_at: '2026-12-01T00:00:00.000Z' }],
+        error: null,
+      });
+      const { result } = renderPolling();
+      await flushAsyncWork();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(supabaseMocks.from).not.toHaveBeenCalled();
+
+      authStoreMocks.state = { userProfile: { id: 'user-1' } };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(supabaseMocks.from).toHaveBeenCalledTimes(1);
+      expect(supabaseMocks.from).toHaveBeenCalledWith('vote_pick');
+      expect(result.current.userVote).not.toBeNull();
+    });
   });
 
   it('aborts a hidden in-flight request and ignores its stale failure before resuming', async () => {

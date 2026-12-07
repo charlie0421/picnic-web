@@ -107,6 +107,79 @@ export default function RequiredAgreementScreen() {
     </div>
   );
 
+  // 본인 탈퇴 입구와 두 단계 확인. 동의 상태와 무관하게 쓸 수 있어 required·unavailable 이 함께 쓴다.
+  const withdrawSection = (
+    <div className='border-t border-gray-100 pt-4 text-center'>
+      {!screen.withdrawOpen ? (
+        <button
+          type='button'
+          ref={withdrawLinkRef}
+          className='text-xs text-gray-500 underline hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50'
+          onClick={screen.openWithdraw}
+          disabled={busy}
+        >
+          {t('required_agreement_withdraw_link')}
+        </button>
+      ) : (
+        <section
+          className='space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-left'
+          aria-labelledby='required-agreement-withdraw-title'
+        >
+          <h2
+            id='required-agreement-withdraw-title'
+            ref={withdrawHeadingRef}
+            tabIndex={-1}
+            className='text-sm font-bold text-red-800 focus:outline-none'
+          >
+            {t('required_agreement_withdraw_title')}
+          </h2>
+          <p className='text-sm text-red-800'>{t('required_agreement_withdraw_warning')}</p>
+          <label className='flex items-start gap-3 text-sm text-gray-800'>
+            <input
+              type='checkbox'
+              className='mt-0.5 h-4 w-4 flex-shrink-0'
+              checked={screen.withdrawAck}
+              disabled={withdrawing}
+              onChange={(event) => screen.setWithdrawAck(event.target.checked)}
+            />
+            <span>{t('required_agreement_withdraw_ack')}</span>
+          </label>
+          {screen.withdrawFailed && (
+            <p className={ALERT} role='alert'>
+              {t('required_agreement_withdraw_failed')}
+            </p>
+          )}
+          {screen.withdrawFailed && screen.withdrawReloadable && (
+            // 삭제 여부를 모른다. 새로 고치면 미들웨어가 실제 상태(삭제된 계정은 로그아웃)를 정한다.
+            <button type='button' className={SECONDARY_BUTTON} onClick={screen.reloadPage} disabled={busy}>
+              {t('required_agreement_retry')}
+            </button>
+          )}
+          <div className='flex gap-2'>
+            <button
+              type='button'
+              className={DANGER_BUTTON}
+              onClick={() => void screen.confirmWithdraw()}
+              disabled={!screen.withdrawAck || busy}
+            >
+              {t('required_agreement_withdraw_confirm')}
+            </button>
+            <button
+              type='button'
+              className='flex-1 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-400'
+              onClick={() => {
+                returnFocusRef.current = true;
+                screen.cancelWithdraw();
+              }}
+              disabled={busy}
+            >
+              {t('required_agreement_withdraw_cancel')}
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
   if (phase === 'checking' || phase === 'signed-out') {
     return shell(<Spinner label={t('required_agreement_checking')} />);
   }
@@ -134,6 +207,30 @@ export default function RequiredAgreementScreen() {
           {t('required_agreement_retry')}
         </button>
         {signOutButton}
+        {/* 신원이 확인됐으면 상태 조회가 실패해도 약관을 읽고 탈퇴할 수 있다. 동의 제출은 하지 않는다. */}
+        {identity && (
+          <>
+            <div className='flex justify-center gap-4'>
+              <a
+                href={`/${lang}/terms`}
+                target='_blank'
+                rel='noopener noreferrer'
+                className='text-xs font-semibold text-blue-600 hover:underline'
+              >
+                {t('required_agreement_view_terms')}
+              </a>
+              <a
+                href={`/${lang}/privacy`}
+                target='_blank'
+                rel='noopener noreferrer'
+                className='text-xs font-semibold text-blue-600 hover:underline'
+              >
+                {t('required_agreement_view_privacy')}
+              </a>
+            </div>
+            {withdrawSection}
+          </>
+        )}
       </div>,
     );
   }
@@ -225,76 +322,7 @@ export default function RequiredAgreementScreen() {
 
       {signOutButton}
 
-      <div className='border-t border-gray-100 pt-4 text-center'>
-        {!screen.withdrawOpen ? (
-          <button
-            type='button'
-            ref={withdrawLinkRef}
-            className='text-xs text-gray-500 underline hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50'
-            onClick={screen.openWithdraw}
-            disabled={busy}
-          >
-            {t('required_agreement_withdraw_link')}
-          </button>
-        ) : (
-          <section
-            className='space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-left'
-            aria-labelledby='required-agreement-withdraw-title'
-          >
-            <h2
-              id='required-agreement-withdraw-title'
-              ref={withdrawHeadingRef}
-              tabIndex={-1}
-              className='text-sm font-bold text-red-800 focus:outline-none'
-            >
-              {t('required_agreement_withdraw_title')}
-            </h2>
-            <p className='text-sm text-red-800'>{t('required_agreement_withdraw_warning')}</p>
-            <label className='flex items-start gap-3 text-sm text-gray-800'>
-              <input
-                type='checkbox'
-                className='mt-0.5 h-4 w-4 flex-shrink-0'
-                checked={screen.withdrawAck}
-                disabled={withdrawing}
-                onChange={(event) => screen.setWithdrawAck(event.target.checked)}
-              />
-              <span>{t('required_agreement_withdraw_ack')}</span>
-            </label>
-            {screen.withdrawFailed && (
-              <p className={ALERT} role='alert'>
-                {t('required_agreement_withdraw_failed')}
-              </p>
-            )}
-            {screen.withdrawFailed && screen.withdrawReloadable && (
-              // 삭제 여부를 모른다. 새로 고치면 미들웨어가 실제 상태(삭제된 계정은 로그아웃)를 정한다.
-              <button type='button' className={SECONDARY_BUTTON} onClick={screen.reloadPage} disabled={busy}>
-                {t('required_agreement_retry')}
-              </button>
-            )}
-            <div className='flex gap-2'>
-              <button
-                type='button'
-                className={DANGER_BUTTON}
-                onClick={() => void screen.confirmWithdraw()}
-                disabled={!screen.withdrawAck || busy}
-              >
-                {t('required_agreement_withdraw_confirm')}
-              </button>
-              <button
-                type='button'
-                className='flex-1 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-400'
-                onClick={() => {
-                  returnFocusRef.current = true;
-                  screen.cancelWithdraw();
-                }}
-                disabled={busy}
-              >
-                {t('required_agreement_withdraw_cancel')}
-              </button>
-            </div>
-          </section>
-        )}
-      </div>
+      {withdrawSection}
     </div>,
   );
 }

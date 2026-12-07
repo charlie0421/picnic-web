@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { VoteItem } from '@/types/interfaces';
 import { useLanguageStore } from '@/stores/languageStore';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
 import {
   NotificationState,
   POLLING_LOG_THROTTLE_MS,
@@ -251,7 +252,10 @@ export function useVotePolling({
         markPollingSuccess(responseTime);
       }
       const currentUser = userRef.current;
-      if (currentUser) {
+      // 동의 전 회원의 개인 투표 기록을 브라우저로 읽지 않는다(PICNIC-3353, D12).
+      // 프로필이 나중에 로드되면 다음 폴링이 읽는다.
+      if (currentUser && await hasLoadedMemberProfile(currentUser.id)) {
+        if (!isMountedRef.current) return 'aborted';
         const { data: userVoteData, error: userVoteError } = await supabase
           .from('vote_pick')
           .select('vote_item_id, amount, created_at')

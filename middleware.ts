@@ -10,16 +10,9 @@ import { readAgreementGate, type AgreementGate } from './lib/required-agreement/
 import { claimsFailureGate, decidePageGate, isPageGatePath, pageGateResponse } from './lib/required-agreement/page-gate';
 
 // 동의 상태 조회의 시간 제한. 느린 RPC 가 로그인한 모든 화면 요청(공개 화면 포함)을 붙잡지 않게 한다.
+// 시간 안에 끝나지 않으면 조회 실패로 본다. 회원 화면만 막고 공개 화면은 통과한다(D3).
+// readAgreementGate 의 기본 제한(5초) 대신 이 값을 넘겨 타이머가 하나만 돈다.
 const AGREEMENT_GATE_TIMEOUT_MS = 2000;
-
-/** 시간 안에 끝나지 않으면 조회 실패로 본다. 회원 화면만 막고 공개 화면은 통과한다(D3). */
-function withGateDeadline(read: Promise<AgreementGate>): Promise<AgreementGate> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<AgreementGate>((resolve) => {
-    timer = setTimeout(() => resolve('unavailable'), AGREEMENT_GATE_TIMEOUT_MS);
-  });
-  return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
-}
 
 function isLoginPath(pathname: string): boolean {
   // /login, /ko/login, /en/login 등
@@ -178,15 +171,25 @@ export async function middleware(req: NextRequest) {
   // 비대칭 서명 키(ES256 JWKS)면 Auth 서버 왕복 없이 로컬에서 JWT 를 검증한다(HS 토큰은 SDK 가 getUser 로 폴백).
   // 매 요청 getUser() 호출을 없애되, 탈퇴 계정 방어 계층은 로그인 요청에 한해 유지한다(비로그인은 네트워크 0).
   try {
-    const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
+    // 예외도 판정에 쓴다. 세션 쿠키가 있으면 조회 실패, 없으면 예전처럼 통과다.
+    let claimsData: { claims?: { sub?: unknown } } | null = null;
+    let claimsError: unknown = null;
+    let claimsThrown = false;
+    try {
+      ({ data: claimsData, error: claimsError } = await supabase.auth.getClaims());
+    } catch (e) {
+      claimsError = e;
+      claimsThrown = true;
+    }
     const userId = typeof claimsData?.claims?.sub === 'string' ? claimsData.claims.sub : null;
 
-    // 세션 쿠키가 있는데 Auth 일시 장애로 사용자를 확인하지 못했다. 통과시키면 회원 화면이 서버에서
-    // 다시 사용자를 읽어 동의 확인 없이 그린다. 조회 실패로 판정한다(D3). 세션 없음·무효는 지금처럼 통과다.
+    // 세션 쿠키가 있는데 사용자를 확인하지 못했다. 통과시키면 회원 화면이 서버에서 다시 사용자를 읽어
+    // 동의 확인 없이 그린다. 세션 없음·무효가 확실할 때만 지금처럼 통과하고, 그 밖은 조회 실패다(D3).
     if (!userId) {
       const sessionKey = sessionKeyOf(supabaseUrl);
       const fallbackGate = claimsFailureGate({
         error: claimsError,
+        thrown: claimsThrown,
         hasSessionCookie: parseCookiePairs(req.headers.get('cookie')).some((pair) => isCookieOf(pair.name, sessionKey)),
         pathname: req.nextUrl.pathname,
       });
@@ -202,7 +205,7 @@ export async function middleware(req: NextRequest) {
       // 필수 약관 동의 상태(PICNIC-3353)를 탈퇴 조회와 함께 보낸다. 면제 경로와 화면이 아닌 경로는 부르지 않는다.
       // 상태는 이 요청의 세션 클라이언트로 읽는다(RPC EXECUTE 는 authenticated 에만 있다).
       const gateRead: Promise<AgreementGate | null> = isPageGatePath(req.nextUrl.pathname)
-        ? withGateDeadline(readAgreementGate(supabase, userId).catch((): AgreementGate => 'unavailable'))
+        ? readAgreementGate(supabase, userId, { timeoutMs: AGREEMENT_GATE_TIMEOUT_MS }).catch((): AgreementGate => 'unavailable')
         : Promise.resolve(null);
       const profileRead = (async () => {
         const { data: profile } = await supabase

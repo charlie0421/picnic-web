@@ -4,9 +4,19 @@
  * 동의 화면의 브라우저 신원 (PICNIC-3353).
  *
  * 저장된 세션을 읽기만 한다. 세션을 만들거나 지우지 않는다(본인 탈퇴 성공 뒤의
- * signOutLocalIfCurrent 만 예외). key 는 `사용자:session_id` 라 같은 사용자의 새 로그인도
+ * clearSessionIfCurrent 만 예외). key 는 `사용자:session_id` 라 같은 사용자의 새 로그인도
  * 다른 신원이다. 토큰 갱신은 같은 세션이라 key 가 바뀌지 않는다.
  */
+import {
+  accessTokenOf,
+  expiredSharedCookie,
+  isCookieOf,
+  parseCookiePairs,
+  resolveSessionCookies,
+  serializeCookie,
+  sessionKeyOf,
+  sharedCookieDomain,
+} from '@/lib/supabase/session-cookies';
 import type { AgreementIdentity } from './client';
 import { decodeJwtClaims } from './contract';
 
@@ -19,7 +29,6 @@ export interface BrowserAgreementIdentity extends AgreementIdentity {
 
 type AuthClient = {
   getSession(): Promise<{ data: { session: unknown }; error: unknown }>;
-  signOut(options: { scope: 'local' }): Promise<{ error: unknown }>;
 };
 
 async function browserAuth(): Promise<AuthClient> {
@@ -47,12 +56,36 @@ export function identityFromSession(session: unknown): BrowserAgreementIdentity 
   return { key, userId, accessToken, sessionId, email };
 }
 
+/** 세션 읽기 기한. 전송 기한은 RPC 를 보낸 뒤에야 시작하므로 그 앞 단계도 따로 막는다. */
+const SESSION_READ_TIMEOUT_MS = 10_000;
+
+/** auth-js getSession 은 초기화·토큰 갱신을 기한 없이 기다릴 수 있다. 기한이 지나면 읽기 실패로 던진다. */
+function getSessionWithDeadline(): ReturnType<AuthClient['getSession']> {
+  return new Promise((resolve, reject) => {
+    // 늦게 도착한 결과는 이미 끝난 Promise 라 버려진다.
+    const timer = setTimeout(() => reject(new Error('BROWSER_SESSION_UNAVAILABLE')), SESSION_READ_TIMEOUT_MS);
+    browserAuth()
+      .then((auth) => auth.getSession())
+      .then(
+        (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+  });
+}
+
 /**
  * 지금 브라우저에 저장된 세션의 신원. 세션이 없으면 null.
  * 세션 없이 오류만 오면(갱신 일시 장애 등) 로그아웃으로 단정하지 않고 던진다.
+ * 10초 안에 읽지 못해도 같은 오류로 던진다.
  */
 export async function readBrowserIdentity(): Promise<BrowserAgreementIdentity | null> {
-  const { data, error } = await (await browserAuth()).getSession();
+  const { data, error } = await getSessionWithDeadline();
   const session = data?.session ?? null;
   if (!session) {
     if (error) throw new Error('BROWSER_SESSION_UNAVAILABLE');
@@ -62,17 +95,44 @@ export async function readBrowserIdentity(): Promise<BrowserAgreementIdentity | 
 }
 
 /**
- * 저장된 세션이 아직 key 의 세션일 때만 이 브라우저에서 로그아웃한다(scope local).
- * 그 사이 다른 계정으로 로그인했으면 그 세션은 건드리지 않는다. 실패해도 던지지 않는다.
+ * cleared: 그 신원의 로그인 쿠키를 지웠다. empty: 로그인 쿠키가 없다.
+ * other: 다른 신원(다른 사용자 또는 같은 사용자의 다른 세션)이라 지우지 않았다.
+ * unreadable: 저장된 세션을 읽지 못해 지우지 않았다.
  */
-export async function signOutLocalIfCurrent(key: string): Promise<boolean> {
+export type SessionClearResult = 'cleared' | 'empty' | 'other' | 'unreadable';
+
+/**
+ * 저장된 세션이 아직 key 의 세션일 때만 이 브라우저의 로그인 쿠키를 지운다(본인 탈퇴 성공 뒤).
+ * 읽기·대조·지우기를 한 동기 단계에서 한다. SDK signOut 은 대조 뒤 기다리는 사이 다른 탭이
+ * 로그인하면 그 세션을 지운다. 검증값(code-verifier)은 두어 다른 탭의 로그인을 끊지 않는다.
+ * 메모리의 SDK 상태는 따로 정리하지 않는다. 호출자가 곧 하드 이동한다. 던지지 않는다.
+ */
+export function clearSessionIfCurrent(key: string): SessionClearResult {
   try {
-    const auth = await browserAuth();
-    const { data } = await auth.getSession();
-    if (identityFromSession(data?.session)?.key !== key) return false;
-    await auth.signOut({ scope: 'local' });
-    return true;
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    if (!supabaseUrl || typeof document === 'undefined') return 'unreadable';
+    const sessionKey = sessionKeyOf(supabaseUrl);
+    const pairs = parseCookiePairs(document.cookie);
+    const names = new Set(pairs.map((pair) => pair.name).filter((name) => isCookieOf(name, sessionKey)));
+    if (names.size === 0) return 'empty';
+    // SDK·미들웨어와 같은 사본을 고른다(session-cookies.ts).
+    const accessToken = accessTokenOf(resolveSessionCookies(pairs), sessionKey);
+    const stored = accessToken ? identityFromSession({ access_token: accessToken }) : null;
+    if (!stored) return 'unreadable';
+    if (stored.key !== key) return 'other';
+    const secure = window.location.protocol === 'https:';
+    const shared = sharedCookieDomain(window.location.hostname) !== null;
+    // 사본이 겹쳤을 수 있어 그 세션 이름의 쿠키를 모두, 호스트 전용과 `.picnic.fan` 범위에서 지운다.
+    names.forEach((name) => {
+      document.cookie = serializeCookie({
+        name,
+        value: '',
+        options: { path: '/', maxAge: 0, sameSite: 'lax', ...(secure ? { secure: true } : {}) },
+      });
+      if (shared) document.cookie = expiredSharedCookie(name);
+    });
+    return 'cleared';
   } catch {
-    return false;
+    return 'unreadable';
   }
 }

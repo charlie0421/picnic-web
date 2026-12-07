@@ -10,8 +10,19 @@ import { act, render } from '@testing-library/react';
 type AuthValue = { user: { id: string } | null; userProfile: { id: string } | null };
 let auth: AuthValue = { user: null, userProfile: null };
 
-const invoke = vi.fn(async () => ({ data: null, error: null }));
-const getSession = vi.fn(async () => ({ data: { session: { user: { id: 'user-1' } } } }));
+type Session = { user: { id: string }; access_token: string };
+type InvokeOptions = { body: unknown; headers?: Record<string, string> };
+const sessionOf = (id: string): { data: { session: Session } } => ({
+  data: { session: { user: { id }, access_token: `token-${id}` } },
+});
+const getSession = vi.fn(async () => sessionOf('user-1'));
+// SDK 처럼 Authorization 이 없으면 호출 시점에 세션을 다시 읽어 붙인다. 실제로 실린 토큰을 기록한다.
+const sentAuthorization: string[] = [];
+const invoke = vi.fn(async (_name: string, options: InvokeOptions) => {
+  const pinned = options.headers?.Authorization;
+  sentAuthorization.push(pinned ?? `Bearer ${(await getSession()).data.session.access_token}`);
+  return { data: null, error: null };
+});
 const onAuthStateChange = vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } }));
 const getToken = vi.fn(async () => 'fcm-token');
 const onMessage = vi.fn(() => vi.fn());
@@ -41,6 +52,7 @@ async function settle() {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  sentAuthorization.length = 0;
   auth = { user: null, userProfile: null };
   vi.stubEnv('NODE_ENV', 'production');
   vi.stubEnv('NEXT_PUBLIC_ENABLE_FIREBASE_MESSAGING', 'true');
@@ -98,11 +110,24 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
 
     expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith('register-push-token', { body: { platform: 'web', token: 'fcm-token' } });
+    expect(invoke).toHaveBeenCalledWith('register-push-token', {
+      body: { platform: 'web', token: 'fcm-token' },
+      headers: { Authorization: 'Bearer token-user-1' },
+    });
+  });
+
+  it('확인한 세션의 토큰으로 등록한다: 확인 뒤 다른 탭이 회원을 바꿔도 바뀐 회원으로 등록하지 않는다', async () => {
+    // 첫 읽기(확인)는 user-1, 그 뒤 저장된 세션은 다른 회원 user-2 로 바뀐다.
+    getSession.mockResolvedValueOnce(sessionOf('user-1')).mockResolvedValue(sessionOf('user-2'));
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sentAuthorization).toEqual(['Bearer token-user-1']);
   });
 
   it('세션의 사용자가 프로필과 다르면 등록하지 않는다', async () => {
-    getSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-2' } } } });
+    getSession.mockResolvedValueOnce(sessionOf('user-2'));
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
     render(<FirebaseMessagingInitializer />);
     await settle();
