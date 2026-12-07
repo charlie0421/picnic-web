@@ -4,6 +4,7 @@ import { SupabaseAuthError } from '@/lib/supabase/error';
 import { mapVoteEdgeError } from '@/lib/wallet/vote-error';
 import { clientUpgradeMessage } from '@/lib/wallet/client-upgrade-message';
 import { MAX_VOTE_AMOUNT } from '@/lib/wallet/limits';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,6 +17,11 @@ export async function POST(request: NextRequest) {
     if (isWithdrawn) {
       return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
     }
+
+    // 필수 약관 동의 전에는 투표를 실행하지 않는다(PICNIC-3353, D6). 요청 사용자 세션으로 읽는다.
+    const supabase = await createSupabaseServerClient();
+    const agreementDenied = await requireAgreementForUser(supabase, user.id);
+    if (agreementDenied) return agreementDenied;
 
     const { vote_id, vote_item_id, amount, request_id } = await request.json();
 
@@ -44,8 +50,6 @@ export async function POST(request: NextRequest) {
       );
     }
     const requestId = request_id;
-
-    const supabase = await createSupabaseServerClient();
 
     // JMA 투표 차단 (기존 정책 유지)
     const { data: voteDataResult, error: voteError } = await supabase

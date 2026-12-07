@@ -5,10 +5,19 @@ import { createServerClient } from '@supabase/ssr';
 import { AUTH_CALLBACK_PATH, STATIC_ASSET_PATH, decideLocaleRoute, resolvePreferredLanguage } from './lib/i18n/locale-routing';
 import { chartHostPath } from './lib/charts/contract';
 import { createSessionCookieStore } from './lib/supabase/session-cookies';
+import { localeOfPath } from './lib/required-agreement/contract';
+import { readAgreementGate, type AgreementGate } from './lib/required-agreement/server';
+import { decidePageGate, isPageGatePath, pageGateResponse } from './lib/required-agreement/page-gate';
 
 function isLoginPath(pathname: string): boolean {
   // /login, /ko/login, /en/login 등
   return /^\/([a-z]{2}(-[a-z]{2})?\/)?login(\/|$)/i.test(pathname);
+}
+
+/** 리다이렉트 언어. 경로의 언어, 없으면 locale 쿠키, 그것도 지원하지 않으면 기본 언어. */
+function redirectLanguage(pathLang: string | null, cookieLocale: string | undefined): string {
+  const lang = pathLang || cookieLocale || DEFAULT_LANGUAGE;
+  return (SUPPORTED_LANGUAGES as readonly string[]).includes(lang) ? lang : DEFAULT_LANGUAGE;
 }
 
 // 예전에 middleware 가 만들던 경로 기반 요청 헤더. 지금은 읽는 곳이 없고 만들지도 않는다
@@ -151,14 +160,32 @@ export async function middleware(req: NextRequest) {
       const url = new URL(req.url);
       const pathname = url.pathname;
 
-      try {
+      // 필수 약관 동의 상태(PICNIC-3353)를 탈퇴 조회와 함께 보낸다. 면제 경로와 화면이 아닌 경로는 부르지 않는다.
+      // 상태는 이 요청의 세션 클라이언트로 읽는다(RPC EXECUTE 는 authenticated 에만 있다).
+      const gateRead: Promise<AgreementGate | null> = isPageGatePath(req.nextUrl.pathname)
+        ? readAgreementGate(supabase, userId).catch((): AgreementGate => 'unavailable')
+        : Promise.resolve(null);
+      const profileRead = (async () => {
         const { data: profile } = await supabase
           .from('user_profiles')
           .select('deleted_at')
           .eq('id', userId)
           .maybeSingle();
+        return profile;
+      })().then(
+        (profile) => ({ ok: true as const, profile }),
+        () => ({ ok: false as const }),
+      );
+      const [profileResult, gate] = await Promise.all([profileRead, gateRead]);
+
+      // 탈퇴 판정이 먼저다. 탈퇴 계정은 동의 판정을 하지 않는다.
+      let withdrawn = false;
+      try {
+        if (!profileResult.ok) throw new Error('profile lookup failed');
+        const { profile } = profileResult;
 
         if (profile?.deleted_at) {
+          withdrawn = true;
           // 세션 즉시 종료
           try {
             await supabase.auth.signOut();
@@ -168,13 +195,7 @@ export async function middleware(req: NextRequest) {
           // 로그인 페이지에서는 세션만 끊고 보낸다(리다이렉트하면 돌고 돈다). 코드 교환에 실패했거나
           // 공급자에서 취소하고 돌아온 탈퇴 계정이 여기로 온다.
           if (!isLoginPath(pathname)) {
-            const lang =
-              decision.lang ||
-              req.cookies.get('locale')?.value ||
-              DEFAULT_LANGUAGE;
-            const redirectLang = (SUPPORTED_LANGUAGES as readonly string[]).includes(lang)
-              ? lang
-              : DEFAULT_LANGUAGE;
+            const redirectLang = redirectLanguage(decision.lang, req.cookies.get('locale')?.value);
 
             const redirectUrl = new URL(`/${redirectLang}/login`, url.origin);
             redirectUrl.searchParams.set('error', 'withdrawn');
@@ -186,6 +207,22 @@ export async function middleware(req: NextRequest) {
         }
       } catch (_) {
         // 조회 실패 시 fail-open (기존 플로우 유지 — 콜백/프로필 API에서 2차 차단됨)
+      }
+
+      if (!withdrawn && gate !== null) {
+        const gateDecision = decidePageGate({
+          gate,
+          method: req.method,
+          pathname: req.nextUrl.pathname,
+          search: req.nextUrl.search,
+          lang: redirectLanguage(localeOfPath(req.nextUrl.pathname) ?? decision.lang, req.cookies.get('locale')?.value),
+        });
+        const gateRes = pageGateResponse(gateDecision, req.url);
+        if (gateRes) {
+          // 이 요청에서 갱신한 세션 쿠키를 잃지 않게 싣는다.
+          sessionCookies.applyTo(gateRes);
+          return gateRes;
+        }
       }
     }
   } catch (_) {

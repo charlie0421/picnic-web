@@ -29,6 +29,12 @@ vi.mock('@/stores/languageStore', () => ({
 vi.mock('@/lib/supabase/client', () => ({
   createBrowserSupabaseClient: () => ({ auth: { getUser }, from: fromTable }),
 }));
+// PICNIC-3353 D12: 프로필 언어 쓰기는 회원 프로필이 로드됐을 때(동의한 회원)만 한다.
+// 기본값은 기존 시나리오의 사용자(synthetic-user)가 동의해 프로필이 로드된 상태다.
+let loadedProfile: { id: string } | null = { id: 'synthetic-user' };
+vi.mock('@/lib/supabase/auth-store', () => ({
+  AuthStore: { getInstance: () => ({ getState: () => ({ userProfile: loadedProfile }) }) },
+}));
 
 import { LanguageSyncProvider } from '@/components/providers/LanguageSyncProvider';
 
@@ -121,7 +127,17 @@ it('cancels an obsolete idle decision after hydration changes the current langua
 });
 
 describe('first-visit preference persistence and idle cleanup', () => {
-  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); clearLocaleCookie(); globalLoading=false; translationLoading=false; currentLanguage='en'; getUser.mockResolvedValue({data:{user:null}}); });
+  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); clearLocaleCookie(); globalLoading=false; translationLoading=false; currentLanguage='en'; getUser.mockResolvedValue({data:{user:null}}); loadedProfile={id:'synthetic-user'}; });
+  it('does not write user_profiles.language before the member profile is loaded (PICNIC-3353 D12)', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    loadedProfile=null;
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(document.cookie).toContain('locale=ko');
+    expect(fromTable).not.toHaveBeenCalled(); expect(updateProfile).not.toHaveBeenCalled(); view.unmount();
+  });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); clearLocaleCookie(); });
   it('preserves preference persistence when hydration already selected the device language', async () => {
     vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');

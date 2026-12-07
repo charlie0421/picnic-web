@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
-import { getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
+import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 const s3 = new S3Client({
   region: process.env.AWS_REGION,
@@ -53,6 +54,10 @@ export async function POST(req: NextRequest) {
     if (await isWithdrawnUser(user.id, { failClosed: true })) {
       return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
     }
+
+    // 필수 약관 동의 전에는 업로드 서명을 내주지 않는다(PICNIC-3353, D6).
+    const agreementDenied = await requireAgreementForUser(await createSupabaseServerClient(), user.id);
+    if (agreementDenied) return agreementDenied;
 
     const bucket = process.env.S3_BUCKET as string;
     if (!bucket) {

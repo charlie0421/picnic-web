@@ -6,6 +6,7 @@ import { useLanguageStore } from '@/stores/languageStore';
 import { useLanguage } from '@/hooks/useLanguage';
 import { formatWalletAmount } from '@/lib/wallet/parse';
 import type { CurrencyHistoryItem, CurrencyHistoryPage } from '@/types/wallet';
+import { isRequiredAgreementResponse, redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
 
 type Tab = 'STAR_CANDY' | 'BONUS_STAR_CANDY' | 'COTTON_CANDY';
 
@@ -44,6 +45,11 @@ export default function CandyHistoryClient() {
       const response = await fetch(`/api/user/wallet/history?${params.toString()}`);
       const result = await response.json();
       if (seq !== requestSeqRef.current) return; // 낡은 응답 — 무시
+      // 필수 약관 동의 전(PICNIC-3353): 동의 화면으로 가고 멈춘다. 오류 문구를 띄우지 않는다.
+      if (isRequiredAgreementResponse(response.status, result)) {
+        redirectToRequiredAgreement();
+        return;
+      }
       if (!response.ok || !result.success) {
         throw new Error(result.error || 'WALLET_HISTORY_LOAD_FAILED');
       }

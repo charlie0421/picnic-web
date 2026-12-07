@@ -4,6 +4,7 @@ import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/li
 import { normalizeHistoryError } from '@/lib/wallet/history-error';
 import { parseCurrencyHistoryPage } from '@/lib/wallet/parse-history';
 import { callRpc } from '@/lib/supabase/typed-rpc';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 const ALLOWED_CURRENCIES = ['STAR_CANDY', 'BONUS_STAR_CANDY', 'COTTON_CANDY'] as const;
 type AllowedCurrency = (typeof ALLOWED_CURRENCIES)[number];
@@ -22,6 +23,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
   }
 
+  const supabase = await createSupabaseServerClient();
+  // 필수 약관 동의 전에는 관리자 확인·내역 조회를 하지 않는다(PICNIC-3353, D6).
+  const agreementDenied = await requireAgreementForUser(supabase, user.id);
+  if (agreementDenied) return agreementDenied;
+
   const { searchParams } = new URL(request.url);
   const currencyParam = searchParams.get('currency');
   if (!isAllowedCurrency(currencyParam)) {
@@ -30,8 +36,6 @@ export async function GET(request: NextRequest) {
   const cursor = searchParams.get('cursor');
   const limitParam = Number(searchParams.get('limit'));
   const limit = Number.isInteger(limitParam) ? Math.min(100, Math.max(1, limitParam)) : 20;
-
-  const supabase = await createSupabaseServerClient();
 
   // 캔디 내역은 앱과 동일하게 관리자 전용(§1-5). 페이지 가드(candy-history/page.tsx)만으로는
   // API 를 직접 호출하는 경로를 막지 못하므로 BFF 에서도 동일하게 확인한다.

@@ -181,6 +181,11 @@ function createSupabaseMock() {
     auth: { getUser: mocks.getUser },
     from: mocks.from,
     storage: { from: mocks.storageFrom },
+    // PICNIC-3353: 동의한 회원으로 둔다.
+    rpc: async (name: string) =>
+      name === 'get_required_agreement_status'
+        ? { data: { user_id: USER.id, agreed: true, terms: '2026-12-01T09:00:00.000Z', privacy: '2026-12-01T09:00:00.000Z' }, error: null }
+        : { data: null, error: { code: 'UNEXPECTED_RPC', message: name } },
   };
 }
 

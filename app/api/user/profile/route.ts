@@ -1,4 +1,5 @@
 import { createServerSupabaseClientWithCookies, isWithdrawnUser } from '@/lib/supabase/server';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 import {
   extractAvatarFromProvider,
   extractSupabaseStorageReference,
@@ -106,6 +107,10 @@ export async function GET(request: NextRequest) {
         { status: 403 }
       );
     }
+
+    // 필수 약관 동의 전에는 프로필을 응답에 싣지 않는다(PICNIC-3353, D7). AuthStore 는 403 을 null 프로필로 처리한다.
+    const agreementDenied = await requireAgreementForUser(supabase, userData.user.id);
+    if (agreementDenied) return agreementDenied;
 
     const currentUserId = userData.user.id;
     

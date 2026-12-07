@@ -8,6 +8,12 @@
  *
  * 여기서 명시적으로 throw 해 SWR 의 error 경로로 보낸다.
  */
+import {
+  isRequiredAgreementResponse,
+  redirectToRequiredAgreement,
+  RequiredAgreementRedirect,
+} from '@/lib/required-agreement/handle-required-agreement';
+
 export async function jsonFetcher<T = unknown>(url: string): Promise<T> {
   const res = await fetch(url);
 
@@ -16,6 +22,12 @@ export async function jsonFetcher<T = unknown>(url: string): Promise<T> {
     body = await res.json();
   } catch {
     throw new Error(`FETCH_INVALID_JSON:${res.status}`);
+  }
+
+  // 필수 약관 동의 전(PICNIC-3353): 동의 화면으로 한 번 가고 멈춘다. 다시 요청하지 않는다.
+  if (isRequiredAgreementResponse(res.status, body)) {
+    redirectToRequiredAgreement();
+    throw new RequiredAgreementRedirect();
   }
 
   if (!res.ok) {

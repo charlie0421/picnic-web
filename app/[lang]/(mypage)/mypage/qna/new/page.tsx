@@ -9,6 +9,11 @@ import { createQnaThreadAction } from '@/app/actions/qna';
 import { useLanguage } from '@/hooks/useLanguage';
 import AttachmentPicker from '@/components/client/qna/AttachmentPicker';
 import { useWithdrawalGuard } from '@/hooks/useWithdrawalGuard';
+import {
+  isRequiredAgreementResult,
+  redirectToRequiredAgreement,
+  REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
+} from '@/lib/required-agreement/handle-required-agreement';
 
 function SubmitButton() {
   const { pending } = useFormStatus();
@@ -30,6 +35,17 @@ function NewQnaForm() {
   const [state, formAction] = useActionState(createQnaThreadAction, { error: null as string | null });
   const { tDynamic } = useTranslations();
   const t = (key: string) => tDynamic(key) || key;
+  // 필수 약관 동의 전(PICNIC-3353): 서버 액션이 문의를 만들지 않고 code 를 돌려준다. 동의 화면으로 한 번 간다.
+  // 다시 제출하지 않는다. 동의 상태 조회 실패는 서버의 영어 설명 대신 번역된 일시 오류 문구를 보여 준다.
+  const agreementRequired = isRequiredAgreementResult(state);
+  React.useEffect(() => {
+    if (agreementRequired) redirectToRequiredAgreement();
+  }, [state, agreementRequired]);
+  const stateError = agreementRequired
+    ? null
+    : state?.code === REQUIRED_AGREEMENT_UNAVAILABLE_CODE
+      ? t('required_agreement_error_unavailable')
+      : state?.error;
   const { currentLanguage } = useLanguage();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -262,7 +278,7 @@ function NewQnaForm() {
             removeAllLabel={t('popup_label_delete')}
           />
         </div>
-        {state?.error && <p className="text-sm text-red-600">{state.error}</p>}
+        {stateError && <p className="text-sm text-red-600">{stateError}</p>}
         <div className="flex justify-end">
           <SubmitButton />
         </div>

@@ -47,6 +47,11 @@ vi.mock('@/lib/supabase/server', () => ({
       }),
     },
     functions: { invoke: async () => ({}) },
+    // PICNIC-3353: 동의한 회원으로 둔다.
+    rpc: async () => ({
+      data: { user_id: 'user-1', agreed: true, terms: '2026-12-01T09:00:00.000Z', privacy: '2026-12-01T09:00:00.000Z' },
+      error: null,
+    }),
   }),
 }));
 

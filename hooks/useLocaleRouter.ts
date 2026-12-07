@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useLanguageStore } from '../stores/languageStore';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, type Language } from '../config/settings';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
 
 interface LocaleRouterReturn {
   currentLocale: Language;
@@ -120,8 +121,9 @@ export function useLocaleRouter(): LocaleRouterReturn {
     try {
       const supabase = createBrowserSupabaseClient();
       const { data: { user } } = await supabase.auth.getUser();
-      
-      if (user) {
+
+      // 필수 약관 동의 전에는 프로필에 쓰지 않는다(PICNIC-3353, D12). 프로필이 로드됐으면 동의한 회원이다.
+      if (user && await hasLoadedMemberProfile(user.id)) {
         // 언어 코드 정규화 (zh-cn -> zh, zh-tw -> zh-TW 등)
         let normalizedLanguage: string = locale;
         if (locale === 'zh-cn') {

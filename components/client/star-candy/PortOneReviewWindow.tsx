@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Dialog } from '@/components/ui/Dialog';
 import { portOneService } from '@/lib/payment/portone';
 import { openReviewWindow } from '@/lib/payment/portone-hosted/review-window';
+import { isRequiredAgreementResult, redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
 import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
 import styles from './PortOneHostedCheckout.module.css';
 
@@ -32,7 +33,13 @@ export function PortOneReviewWindow({ productId, preview, language, t, onClose }
     setFailed(false);
     try {
       const request = await openReviewWindow(productId, preview.amount);
-      if (!request || !active.current) throw Error('UNAVAILABLE');
+      // 필수 약관 동의 전(PICNIC-3353): 결제창을 열지 않고 동의 화면으로 간다. 실패 문구는 띄우지 않는다.
+      if (isRequiredAgreementResult(request)) {
+        redirectToRequiredAgreement();
+        return;
+      }
+      // 그 밖의 code(동의 상태 조회 실패 등)는 결제창 설정이 아니므로 평소 실패로 보여 준다.
+      if (!request || 'code' in request || !active.current) throw Error('UNAVAILABLE');
       if (typeof window.PortOne?.requestPayment !== 'function' && !await portOneService.initialize()) throw Error('SDK_UNAVAILABLE');
       if (!active.current) return;
       // The pinned KG TEST channel uses manual approval. Never forward any token returned by the SDK.

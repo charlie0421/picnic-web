@@ -1,6 +1,7 @@
 import 'server-only';
 import type { NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 import { boundedId, UUID } from '../portone-test/protocol';
 import { canStartPortOnePayment } from './access';
 import { createPortOneHostedDependencies } from './runtime';
@@ -14,6 +15,13 @@ const CONFIRM_KEYS = ['paymentId', 'txId', 'paymentToken', 'continuation'];
 function respond(body: object, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store, max-age=0', Vary: 'Cookie, Authorization',
     'Referrer-Policy': 'no-referrer' } });
+}
+// 동의 판정 응답(본문·Retry-After)은 그대로 두고 이 경로의 헤더만 맞춘다.
+function privateGate(response: Response) {
+  response.headers.set('Cache-Control', 'private, no-store, max-age=0');
+  response.headers.set('Vary', 'Cookie, Authorization');
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return response;
 }
 function sameOrigin(request: NextRequest, post: boolean) {
   const site = request.headers.get('sec-fetch-site'); const origin = request.headers.get('origin');
@@ -97,6 +105,12 @@ export function createPortOneHostedOrderHandler(action: Action) {
       if (!UUID.test(data.user.id)) throw new Error('PORTONE_HOSTED_UNAVAILABLE');
       if ((action === 'checkout' || action === 'confirm') && !await canStartPortOnePayment(session, data.user.id)) {
         return respond({ state: 'BLOCKED', orderId: id }, 409);
+      }
+      // 결제 시작(checkout)만 필수 약관 동의를 요구한다(PICNIC-3353, D6).
+      // confirm·lookup·status 는 회원이 이미 연 결제를 끝내는 정산 구간이라 막지 않는다.
+      if (action === 'checkout') {
+        const agreementDenied = await requireAgreementForUser(session, data.user.id);
+        if (agreementDenied) return privateGate(agreementDenied);
       }
       const input = { actorUserId: data.user.id, orderId: id };
       const deps = createPortOneHostedDependencies();

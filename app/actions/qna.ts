@@ -4,8 +4,15 @@ import { createSupabaseServerClient, isWithdrawnUser } from '@/lib/supabase/serv
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { isFileEntry, validateAttachments } from '@/lib/qna/attachment-policy';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
-export async function createQnaThreadAction(_: { error: string | null }, formData: FormData) {
+// code 는 필수 약관 동의 판정이 실패했을 때만 있다(REQUIRED_AGREEMENT 등, PICNIC-3353).
+type QnaThreadActionState = { error: string | null; code?: string };
+
+export async function createQnaThreadAction(
+  _: QnaThreadActionState,
+  formData: FormData,
+): Promise<QnaThreadActionState> {
   let title = formData.get('title') as string;
   const content = formData.get('content') as string;
   const lang = (formData.get('lang') as string) || 'en';
@@ -48,6 +55,14 @@ export async function createQnaThreadAction(_: { error: string | null }, formDat
   const isWithdrawn = await isWithdrawnUser(user.id, { failClosed: true });
   if (isWithdrawn) {
     return { error: 'A member who has unsubscribed.' };
+  }
+
+  // 필수 약관 동의 전에는 문의를 만들지 않는다(PICNIC-3353, D8). 서버 액션은 리디렉션하지 않고
+  // 기존 실패 형식에 code 를 실어 돌려준다. 화면 문구는 브라우저가 code 로 고른다.
+  const agreementDenied = await requireAgreementForUser(supabase, user.id);
+  if (agreementDenied) {
+    const { error, code } = (await agreementDenied.json()) as { error: string; code: string };
+    return { error, code };
   }
 
   // 스레드를 만들기 전에 첨부를 검증한다 (/api/qna/messages 와 같은 정책)

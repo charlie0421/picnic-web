@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { useAuth } from '@/lib/supabase/auth-provider';
 
 function runWhenIdle(callback: () => void) {
   if (typeof window === 'undefined') return;
@@ -16,16 +17,26 @@ export default function FirebaseMessagingInitializer() {
     process.env.NODE_ENV === 'production' &&
     process.env.NEXT_PUBLIC_ENABLE_FIREBASE_MESSAGING !== 'false';
 
+  // 필수 약관 동의 전에는 알림 권한을 묻지 않고 토큰도 등록하지 않는다(PICNIC-3353, D12).
+  // 프로필은 /api/user/profile 이 200 일 때만 로드되고, 그 경로는 동의 전 회원에게 403 이다.
+  const { user, userProfile } = useAuth();
+  const memberId = user && userProfile && userProfile.id === user.id ? user.id : null;
+
   useEffect(() => {
-    if (!shouldInitializeMessaging) {
+    if (!shouldInitializeMessaging || !memberId) {
       return;
     }
 
     if (typeof window === 'undefined') return;
     if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
 
+    // 회원이 바뀌거나 로그아웃하면 진행 중인 이전 회원의 등록을 멈춘다.
+    let cancelled = false;
+    let unsubscribeMessage: (() => void) | null = null;
+
     const start = async () => {
       try {
+        if (cancelled) return;
         const [{ initializeApp, getApps }, messagingModule] = await Promise.all([
           import('firebase/app'),
           import('firebase/messaging'),
@@ -54,6 +65,7 @@ export default function FirebaseMessagingInitializer() {
         const swVersion = process.env.NEXT_PUBLIC_SW_VERSION || process.env.NEXT_PUBLIC_APP_VERSION || '1';
         const registration = await navigator.serviceWorker.register(`/firebase-messaging-sw.js?v=${swVersion}`);
 
+        if (cancelled) return;
         const permission = await Notification.requestPermission();
         if (permission !== 'granted') return;
 
@@ -62,28 +74,24 @@ export default function FirebaseMessagingInitializer() {
           vapidKey: process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY,
         });
 
-        if (!token) return;
+        if (!token || cancelled) return;
 
         const { createBrowserSupabaseClient } = await import('@/lib/supabase/client');
         const supabase = createBrowserSupabaseClient();
 
         try {
+          // 프로필을 확인한 회원의 세션일 때만 등록한다. 예전처럼 SIGNED_IN 을 기다려 등록하지 않는다.
+          // 새 로그인은 프로필이 로드된 뒤 이 효과가 다시 실행되어 등록한다.
           const session = await supabase.auth.getSession();
-          if (session.data.session) {
+          if (!cancelled && session.data.session?.user?.id === memberId) {
             await supabase.functions.invoke('register-push-token', { body: { platform: 'web', token } });
-          } else {
-            const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event) => {
-              if (event === 'SIGNED_IN') {
-                await supabase.functions.invoke('register-push-token', { body: { platform: 'web', token } });
-                subscription.unsubscribe();
-              }
-            });
           }
         } catch (error) {
           console.warn('[FCM] token register failed', error);
         }
 
-        onMessage(getMessaging(app), (payload) => {
+        if (cancelled) return;
+        unsubscribeMessage = onMessage(getMessaging(app), (payload) => {
           console.log('[FCM] foreground message', payload);
         });
       } catch (error) {
@@ -92,8 +100,11 @@ export default function FirebaseMessagingInitializer() {
     };
 
     runWhenIdle(start);
-  }, [shouldInitializeMessaging]);
+    return () => {
+      cancelled = true;
+      unsubscribeMessage?.();
+    };
+  }, [shouldInitializeMessaging, memberId]);
 
   return null;
 }
-

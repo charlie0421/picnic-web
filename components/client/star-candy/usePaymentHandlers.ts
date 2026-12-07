@@ -5,6 +5,7 @@ import { PaymentMethod } from './PaymentMethodSelector';
 import { getCurrencyByPaymentMethod } from '@/utils/ip-detection';
 import { payPalService } from '@/lib/payment/paypal';
 import { resolvePaymentMethod } from '@/lib/payment/availability';
+import { RequiredAgreementRedirect } from '@/lib/required-agreement/handle-required-agreement';
 import { AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import {
   PAYPAL_POPUP_WIDTH,
@@ -139,6 +140,8 @@ export function usePaymentHandlers({
         window.location.href = paypalPayUrl;
       }
     } catch (error) {
+      // 필수 약관 동의 전(PICNIC-3353): 주문을 만들지 않았고 동의 화면으로 이동 중이다. 실패 알림을 띄우지 않는다.
+      if (error instanceof RequiredAgreementRedirect) return;
       console.error('PayPal payment error:', error);
       alert(t('payment_failed'));
     }

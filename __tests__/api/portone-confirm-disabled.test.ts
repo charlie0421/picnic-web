@@ -6,6 +6,14 @@ import { NextRequest } from 'next/server';
 vi.mock('@/lib/supabase/server', () => ({
   getServerUser: async () => ({ id: '00000000-0000-0000-0000-000000000001' }),
   isWithdrawnUser: async () => false,
+  // PICNIC-3353: 동의한 회원으로 둔다. 꺼짐 거절은 동의 판정 뒤에도 그대로여야 한다.
+  createSupabaseServerClient: async () => ({
+    rpc: async () => ({
+      data: { user_id: '00000000-0000-0000-0000-000000000001', agreed: true,
+        terms: '2026-12-01T09:00:00.000Z', privacy: '2026-12-01T09:00:00.000Z' },
+      error: null,
+    }),
+  }),
 }));
 
 describe('PortOne confirm — 웹 결제가 꺼져 있을 때', () => {

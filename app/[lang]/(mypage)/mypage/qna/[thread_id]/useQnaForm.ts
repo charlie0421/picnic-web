@@ -3,6 +3,7 @@
 import { useState, useRef, startTransition } from 'react';
 import { QnaAttachments as QnaAttachment } from '@/types/interfaces';
 import { generateVideoThumbnail, UiQnaMessage, QnaThreadWithRelations } from './qna-utils';
+import { isRequiredAgreementResponse, redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
 
 interface UseQnaFormParams {
   thread: QnaThreadWithRelations;
@@ -161,6 +162,13 @@ export function useQnaForm({ thread, messages, setMessages, addOptimisticMessage
         }
       } catch {
         result = { success: false };
+      }
+      // 필수 약관 동의 전(PICNIC-3353): 메시지를 저장하지 않았다. 낙관적 메시지를 거두고
+      // 동의 화면으로 간다. 실패 문구를 띄우거나 다시 보내지 않는다.
+      if (isRequiredAgreementResponse(res.status, result)) {
+        setMessages(prev => prev.filter(m => m.id !== optimisticMessage.id));
+        redirectToRequiredAgreement();
+        return;
       }
     } catch (e) {
       console.error('Failed to submit QnA message:', e);

@@ -11,6 +11,7 @@ import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/w
 import { buildHostedPaymentRequest, confirmHosted, HostedQuoteRefused, HostedUnavailable, lookupHosted, readHostedCheckout,
   readHostedCheckoutForOrder, readHostedQuote, readHostedResponse, readHostedStatus, restoreHostedAttempt, saveHostedAttempt,
   type HostedAttempt, type HostedCheckout, type HostedQuote, type HostedState } from '@/lib/payment/portone-hosted-browser';
+import { RequiredAgreementRedirect } from '@/lib/required-agreement/handle-required-agreement';
 
 type Props = { userId: string; productId: string | null; resumeOrderId: string | null; canLaunch: boolean; language: string;
   t: (key: string) => string; onClose: () => void; productName?: (productId: string) => string | null;
@@ -144,7 +145,11 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
     inFlight.current = true; setBusy(true); setFailed(false); setUnavailable(false);
     setConsentOpen(false);
     try { await action(); }
-    catch (error) { if (mounted.current) { if (error instanceof HostedUnavailable) setUnavailable(true); else setFailed(true); } }
+    catch (error) {
+      // 필수 약관 동의 전(PICNIC-3353): 동의 화면으로 이동 중이다. 실패 문구를 띄우지 않는다.
+      if (error instanceof RequiredAgreementRedirect) return;
+      if (mounted.current) { if (error instanceof HostedUnavailable) setUnavailable(true); else setFailed(true); }
+    }
     finally {
       inFlight.current = false;
       if (mounted.current) { setBusy(false); setConfirming(false); }
@@ -226,7 +231,9 @@ export function PortOneHostedCheckout({ userId, productId, resumeOrderId, canLau
         next = await readHostedQuote(input);
       } catch (error) {
         // A refused or closed order leaves nothing to resume. The visitor can retry later or pick another method.
-        if (error instanceof HostedQuoteRefused || error instanceof HostedUnavailable) clear();
+        // 동의 전 거절(RequiredAgreementRedirect)도 서버 주문이 없어 이어서 열 것이 없다. 다시 보내지 않도록 비운다.
+        if (error instanceof HostedQuoteRefused || error instanceof HostedUnavailable
+          || error instanceof RequiredAgreementRedirect) clear();
         throw error;
       }
       if (!mounted.current) return;

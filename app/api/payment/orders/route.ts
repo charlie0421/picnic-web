@@ -4,6 +4,7 @@ import { canStartPortOnePayment } from '@/lib/payment/portone-hosted/access';
 import { isServerOrderUuid, parseServerOrderRequest } from '@/lib/payment/server-order';
 import { createServerOrder, ServerOrderError } from '@/lib/payment/server-order-repository';
 import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -13,6 +14,13 @@ function respond(body: unknown, status = 200) {
     status,
     headers: { 'Cache-Control': 'private, no-store, max-age=0', Vary: 'Cookie, Authorization' },
   });
+}
+
+// 동의 판정 응답(본문·Retry-After)은 그대로 두고 이 경로의 캐시 헤더만 맞춘다.
+function privateGate(response: NextResponse) {
+  response.headers.set('Cache-Control', 'private, no-store, max-age=0');
+  response.headers.set('Vary', 'Cookie, Authorization');
+  return response;
 }
 
 async function readBoundedJson(request: NextRequest): Promise<unknown> {
@@ -66,6 +74,9 @@ export async function POST(request: NextRequest) {
     if (!await canStartPortOnePayment(client, user.id)) {
       return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
     }
+    // 필수 약관 동의 전에는 주문을 만들지 않는다(PICNIC-3353, D6). 권한·탈퇴 확인 뒤, 주문 생성 전.
+    const agreementDenied = await requireAgreementForUser(client, user.id);
+    if (agreementDenied) return privateGate(agreementDenied);
     // The RPC checks deletion under its wallet-user lock. A profile-read failure
     // must not be converted to a claim that the account was deleted.
     return respond(await createServerOrder({ ...input, actorUserId: user.id }));

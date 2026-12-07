@@ -177,8 +177,10 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
               const { createBrowserSupabaseClient } = await import('@/lib/supabase/client');
               const supabase = createBrowserSupabaseClient();
               const { data: { user } } = await supabase.auth.getUser();
-              
-              if (user) {
+
+              // 필수 약관 동의 전에는 프로필에 쓰지 않는다(PICNIC-3353, D12). 프로필이 로드됐으면 동의한 회원이다.
+              const { hasLoadedMemberProfile } = await import('@/lib/required-agreement/handle-required-agreement');
+              if (user && await hasLoadedMemberProfile(user.id)) {
                 // 언어 코드 정규화 (zh-cn -> zh, zh-tw -> zh-TW 등)
                 let normalizedLanguage: string = detectedLanguage;
                 if (detectedLanguage === 'zh-cn') {

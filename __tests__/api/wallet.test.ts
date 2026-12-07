@@ -5,7 +5,16 @@ const rpcMock = vi.fn();
 
 vi.mock('@/lib/supabase/server', () => ({
   isWithdrawnUser: async () => false,
-  createSupabaseServerClient: vi.fn(async () => ({ rpc: rpcMock })),
+  // PICNIC-3353: 동의 상태 RPC 는 동의한 회원으로 답한다. 그 밖의 rpc 는 기존 모의로 보낸다.
+  createSupabaseServerClient: vi.fn(async () => ({
+    rpc: (name: string, ...args: unknown[]) =>
+      name === 'get_required_agreement_status'
+        ? Promise.resolve({
+            data: { user_id: 'user-1', agreed: true, terms: '2026-12-01T09:00:00.000Z', privacy: '2026-12-01T09:00:00.000Z' },
+            error: null,
+          })
+        : rpcMock(name, ...args),
+  })),
   getServerUser: () => getServerUserMock(),
 }));
 

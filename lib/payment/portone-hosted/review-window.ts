@@ -1,6 +1,7 @@
 'use server';
 
 import { randomUUID } from 'node:crypto';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 import { readPortOneHostedChannels } from './config';
 import { reviewerSession } from './reviewer';
 import { createPortOneHostedDependencies } from './runtime';
@@ -11,6 +12,13 @@ export async function openReviewWindow(productId: string, displayedAmount: numbe
     || !Number.isSafeInteger(displayedAmount) || displayedAmount <= 0) return null;
   const reviewer = await reviewerSession();
   if (!reviewer) return null;
+  // 심사 계정도 필수 약관에 직접 동의해야 결제창을 연다(PICNIC-3353). 리디렉션 대신 code 를 돌려준다.
+  // 호출부는 code 가 있으면 결제창을 열지 않아야 한다.
+  const agreementDenied = await requireAgreementForUser(reviewer.session, reviewer.id);
+  if (agreementDenied) {
+    const { error, code } = (await agreementDenied.json()) as { error: string; code: string };
+    return { error, code };
+  }
   const channel = readPortOneHostedChannels().reviewCard(process.env.PORTONE_REVIEW_TEST_CHANNEL_KEY ?? '');
   if (!channel || !await createPortOneHostedDependencies().availability?.isOpen('TEST')) return null;
   const now = new Date().toISOString();

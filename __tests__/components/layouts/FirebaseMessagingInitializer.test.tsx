@@ -1,0 +1,130 @@
+/**
+ * PICNIC-3353 D12: 필수 약관 동의 전에는 웹이 알림 권한을 묻거나 FCM 토큰을 등록하지 않는다.
+ *
+ * 조건은 회원 프로필이 로드됐는지다. `/api/user/profile` 은 동의 전 회원에게 403 이라
+ * 프로필이 있으면 동의한 회원이다. 운영 빌드·기능 플래그 조건은 그대로 둔다.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render } from '@testing-library/react';
+
+type AuthValue = { user: { id: string } | null; userProfile: { id: string } | null };
+let auth: AuthValue = { user: null, userProfile: null };
+
+const invoke = vi.fn(async () => ({ data: null, error: null }));
+const getSession = vi.fn(async () => ({ data: { session: { user: { id: 'user-1' } } } }));
+const onAuthStateChange = vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } }));
+const getToken = vi.fn(async () => 'fcm-token');
+const onMessage = vi.fn(() => vi.fn());
+const requestPermission = vi.fn(async () => 'granted');
+const register = vi.fn(async () => ({}));
+
+vi.mock('@/lib/supabase/auth-provider', () => ({ useAuth: () => auth }));
+vi.mock('@/lib/supabase/client', () => ({
+  createBrowserSupabaseClient: () => ({ auth: { getSession, onAuthStateChange }, functions: { invoke } }),
+}));
+vi.mock('firebase/app', () => ({ initializeApp: vi.fn(() => ({})), getApps: vi.fn(() => []) }));
+vi.mock('firebase/messaging', () => ({
+  isSupported: vi.fn(async () => true),
+  getMessaging: vi.fn(() => ({})),
+  getToken: (...args: unknown[]) => getToken(...(args as [])),
+  onMessage: (...args: unknown[]) => onMessage(...(args as [])),
+}));
+
+import FirebaseMessagingInitializer from '@/components/layouts/FirebaseMessagingInitializer';
+
+async function settle() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  auth = { user: null, userProfile: null };
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_ENABLE_FIREBASE_MESSAGING', 'true');
+  vi.stubEnv('NEXT_PUBLIC_FIREBASE_API_KEY', 'k');
+  vi.stubEnv('NEXT_PUBLIC_FIREBASE_PROJECT_ID', 'p');
+  vi.stubEnv('NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID', 's');
+  vi.stubEnv('NEXT_PUBLIC_FIREBASE_APP_ID', 'a');
+  vi.stubGlobal('Notification', { requestPermission });
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { register } });
+  // jsdom 에는 requestIdleCallback 이 없어 2초 타이머 경로를 탄다.
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, 'serviceWorker');
+});
+
+describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
+  it('로그인하지 않았으면 알림 권한을 묻지 않고 토큰을 등록하지 않는다', async () => {
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onAuthStateChange).not.toHaveBeenCalled();
+  });
+
+  it('로그인했지만 프로필이 없으면(동의 전) 알림 권한 요청과 register-push-token 이 0번이다', async () => {
+    auth = { user: { id: 'user-1' }, userProfile: null };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onAuthStateChange).not.toHaveBeenCalled();
+  });
+
+  it('다른 사용자의 프로필이 남아 있으면 등록하지 않는다', async () => {
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-2' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('프로필이 로드되면 권한을 묻고 토큰을 등록한다', async () => {
+    auth = { user: { id: 'user-1' }, userProfile: null };
+    const view = render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    view.rerender(<FirebaseMessagingInitializer />);
+    await settle();
+
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith('register-push-token', { body: { platform: 'web', token: 'fcm-token' } });
+  });
+
+  it('세션의 사용자가 프로필과 다르면 등록하지 않는다', async () => {
+    getSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-2' } } } });
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onAuthStateChange).not.toHaveBeenCalled();
+  });
+
+  it('운영 빌드가 아니면 프로필이 있어도 시작하지 않는다', async () => {
+    vi.stubEnv('NODE_ENV', 'test');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(register).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('기능 플래그가 false 이면 프로필이 있어도 시작하지 않는다', async () => {
+    vi.stubEnv('NEXT_PUBLIC_ENABLE_FIREBASE_MESSAGING', 'false');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(register).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});

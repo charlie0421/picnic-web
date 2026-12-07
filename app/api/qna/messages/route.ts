@@ -8,6 +8,7 @@ import {
   isFileEntry,
   validateAttachments,
 } from '@/lib/qna/attachment-policy';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 function jsonError(error: string, status: number) {
   return NextResponse.json({ success: false, error }, { status });
@@ -27,6 +28,10 @@ export async function POST(req: Request) {
     if (await isWithdrawnUser(user.id, { failClosed: true })) {
       return jsonError('A member who has unsubscribed.', 403);
     }
+
+    // 문의는 개인정보를 쓰는 회원 기능이다(PICNIC-3353, D8). 본문을 읽기 전에 판정한다.
+    const agreementDenied = await requireAgreementForUser(supabase, user.id);
+    if (agreementDenied) return agreementDenied;
 
     const rawContentLength = req.headers.get('content-length');
     if (rawContentLength) {

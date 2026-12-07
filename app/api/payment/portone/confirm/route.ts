@@ -1,7 +1,8 @@
 import { withSafeErrors } from '@/utils/with-safe-errors';
 import { NextRequest, NextResponse } from 'next/server';
 import { logSafeError } from '@/utils/log-safe-error';
-import { getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
+import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 import { PORTONE_WEB_PAYMENT_ENABLED } from '@/lib/payment/availability';
 
 // PortOne v2 브라우저 SDK confirmUrl 엔드포인트
@@ -21,6 +22,10 @@ export const POST = withSafeErrors('payment.portone.confirm.post.unhandled', asy
     if (await isWithdrawnUser(user.id, { failClosed: true })) {
       return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
     }
+
+    // 필수 약관 동의 전에는 결제를 승인하지 않는다(PICNIC-3353, D6). 이 경로를 다시 켜도 그대로 유지된다.
+    const agreementDenied = await requireAgreementForUser(await createSupabaseServerClient(), user.id);
+    if (agreementDenied) return agreementDenied;
 
     // 웹훅 서명 검증(#77)을 고치기 전까지 PortOne 결제를 승인하지 않는다.
     // 배포 전에 열어 둔 탭의 옛 번들이 PortOne SDK 를 불러도 여기서 막힌다.
