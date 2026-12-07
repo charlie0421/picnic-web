@@ -243,6 +243,18 @@ describe('untilAborted', () => {
     expect(outcome).toMatchObject({ name: 'AbortError' });
   });
 
+  it('중단이 먼저 오면 자기가 붙인 중단 리스너를 뗀다(끝나지 않는 work 가 신호를 잡고 있어도 남지 않게)', async () => {
+    const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, 'addEventListener');
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    const raced = untilAborted(new Promise(() => {}), controller.signal);
+    const listener = add.mock.calls.find(([type]) => type === 'abort')?.[1];
+    expect(listener).toEqual(expect.any(Function));
+    controller.abort();
+    await expect(raced).rejects.toMatchObject({ name: 'AbortError' });
+    expect(remove).toHaveBeenCalledWith('abort', listener);
+  });
+
   it('중단 뒤에 온 work 의 값·거절은 버리고, 처리되지 않은 거절도 남기지 않는다', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);

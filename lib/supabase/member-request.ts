@@ -69,7 +69,7 @@ function abortError(): Error {
 /**
  * work 처럼 끝난다. 그 전에 signal 이 중단되면(이미 중단됐어도) 바로 name 이 'AbortError' 인 오류로 거절한다.
  * 중단 뒤에 온 work 의 값과 거절은 조용히 버린다(처리되지 않은 거절을 남기지 않는다).
- * work 가 먼저 끝나면 중단 리스너를 뗀다.
+ * work 가 먼저 끝나도, 중단이 먼저 와도 중단 리스너를 뗀다.
  */
 export function untilAborted<T>(work: PromiseLike<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
@@ -81,6 +81,8 @@ export function untilAborted<T>(work: PromiseLike<T>, signal: AbortSignal): Prom
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const onAbort = () => {
+      // 끝나지 않는 work 가 신호를 잡고 있어도 이 리스너(와 그 클로저)가 남지 않게 뗀다.
+      signal.removeEventListener('abort', onAbort);
       if (settled) return;
       settled = true;
       reject(abortError());
