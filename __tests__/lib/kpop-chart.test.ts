@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chartFreshness, chartHref, chartHostPath, parseChartSnapshot, parseChartFilters } from '@/lib/charts/contract';
+import { chartFreshness, chartHref, chartHostPath, isChartHost, parseChartSnapshot, parseChartFilters } from '@/lib/charts/contract';
 
 const available = (value: number) => ({ status: 'available', value });
 const filters = { country: 'ALL', days: 7, entity: 'artist', group_mode: 'direct', group_gender: 'all', metric: 'voters' } as const;
@@ -130,5 +130,14 @@ describe('public chart boundary', () => {
     expect(chartHref('ko')).toBe('/ko/charts');
     expect(chartHref('zh-tw')).toBe('/zh-tw/charts');
     expect(chartHref('xx')).toBe('/en/charts');
+  });
+  it('names the chart host exactly, ignoring case', () => {
+    expect(isChartHost('chart.picnic.fan')).toBe(true);
+    expect(isChartHost('Chart.Picnic.Fan')).toBe(true);
+    expect(isChartHost('chart.picnic.fan.evil.test')).toBe(false);
+    expect(isChartHost('www.picnic.fan')).toBe(false);
+    expect(isChartHost(null)).toBe(false);
+    expect(isChartHost(undefined)).toBe(false);
+    expect(isChartHost('')).toBe(false);
   });
 });

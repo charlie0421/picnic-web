@@ -107,6 +107,21 @@ export default function RequiredAgreementScreen() {
     </div>
   );
 
+  // 화면이 동작하는 계정과 계정 변경 안내. 다른 탭에서 계정을 바꾼 뒤에도 어느 계정인지 보이게
+  // required·unavailable 이 함께 쓴다. 이메일이 없는 소셜 계정은 이름을 보여 준다(글자로만 렌더링).
+  const accountLine = identity?.accountLabel ? (
+    <div className='rounded-lg bg-gray-50 px-3 py-2 text-sm'>
+      <span className='text-gray-500'>{t('required_agreement_account_label')}</span>{' '}
+      <span className='break-all font-medium text-gray-900'>{identity.accountLabel}</span>
+    </div>
+  ) : null;
+  const sessionChangedNotice =
+    notice === 'SESSION_CHANGED' ? (
+      <p className={NOTICE} role='status'>
+        {t('required_agreement_error_session_changed')}
+      </p>
+    ) : null;
+
   // 본인 탈퇴 입구와 두 단계 확인. 동의 상태와 무관하게 쓸 수 있어 required·unavailable 이 함께 쓴다.
   const withdrawSection = (
     <div className='border-t border-gray-100 pt-4 text-center'>
@@ -133,6 +148,13 @@ export default function RequiredAgreementScreen() {
           >
             {t('required_agreement_withdraw_title')}
           </h2>
+          {/* 확인 단계에서 삭제될 계정을 밝힌다. */}
+          {identity?.accountLabel && (
+            <p className='text-sm text-red-800'>
+              <span>{t('required_agreement_account_label')}</span>{' '}
+              <span className='break-all font-semibold'>{identity.accountLabel}</span>
+            </p>
+          )}
           <p className='text-sm text-red-800'>{t('required_agreement_withdraw_warning')}</p>
           <label className='flex items-start gap-3 text-sm text-gray-800'>
             <input
@@ -210,6 +232,8 @@ export default function RequiredAgreementScreen() {
         {/* 신원이 확인됐으면 상태 조회가 실패해도 약관을 읽고 탈퇴할 수 있다. 동의 제출은 하지 않는다. */}
         {identity && (
           <>
+            {accountLine}
+            {sessionChangedNotice}
             <div className='flex justify-center gap-4'>
               <a
                 href={`/${lang}/terms`}
@@ -254,18 +278,9 @@ export default function RequiredAgreementScreen() {
     <div className='space-y-5'>
       <p className='text-center text-sm text-gray-600'>{t('required_agreement_description')}</p>
 
-      {identity?.email && (
-        <div className='rounded-lg bg-gray-50 px-3 py-2 text-sm'>
-          <span className='text-gray-500'>{t('required_agreement_account_label')}</span>{' '}
-          <span className='break-all font-medium text-gray-900'>{identity.email}</span>
-        </div>
-      )}
+      {accountLine}
 
-      {notice === 'SESSION_CHANGED' && (
-        <p className={NOTICE} role='status'>
-          {t('required_agreement_error_session_changed')}
-        </p>
-      )}
+      {sessionChangedNotice}
 
       <fieldset className='space-y-4' disabled={submitting}>
         <div>

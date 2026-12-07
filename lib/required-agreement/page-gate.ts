@@ -36,19 +36,32 @@ export function isPageGatePath(pathname: string): boolean {
   return agreementPathKind(pathname) !== 'exempt';
 }
 
+// 이 세션·사용자가 없어졌거나 토큰이 무효라고 Auth 서버가 말하는 코드만 둔다.
+// session_not_found 는 auth-js 가 AuthSessionMissingError 로 바꿔 여기 오지 않지만, 같은 뜻이라 남긴다.
+const SIGNED_OUT_AUTH_CODES: ReadonlySet<string> = new Set([
+  'bad_jwt',
+  'session_not_found',
+  'session_expired',
+  'refresh_token_not_found',
+  'refresh_token_already_used',
+  'user_not_found',
+  'user_banned',
+]);
+
 /**
- * getClaims 가 던지지 않고 돌려준 오류가 세션 없음·무효의 확실한 근거인지.
- * 오류 없음, AuthSessionMissingError·AuthInvalidJwtError, 408·429 를 뺀 4xx(거절된 refresh token 등)만 그렇다.
- * 그 밖(상태 없는 오류, AuthUnknownError, AuthRetryableFetchError, 5xx)은 로그인 상태를 모르는 것이다.
+ * getClaims 가 던지지 않고 돌려준 오류가 세션 없음·무효의 확실한 근거인지. 허용 목록으로 판정한다.
+ * 오류 없음, AuthSessionMissingError·AuthInvalidJwtError, SIGNED_OUT_AUTH_CODES 의 코드만 그렇다.
+ * 상태 코드로 판정하지 않는다. 409 conflict(겹친 검증·갱신)처럼 4xx 라도 같은 쿠키로 다시 읽으면
+ * 사용자가 나올 수 있다. 그 밖(코드 없는 4xx, 모르는 코드, AuthUnknownError, AuthRetryableFetchError)은 모르는 것이다.
  */
 export function isDefinitelySignedOut(error: unknown): boolean {
   if (error === null || error === undefined) return true;
   if (typeof error !== 'object') return false;
-  const { name, status } = error as { name?: unknown; status?: unknown };
-  // 이름이 장애를 말하면 상태 값과 관계없이 모르는 것이다.
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  // 이름이 장애를 말하면 코드와 관계없이 모르는 것이다.
   if (name === 'AuthRetryableFetchError' || name === 'AuthUnknownError') return false;
   if (name === 'AuthSessionMissingError' || name === 'AuthInvalidJwtError') return true;
-  return typeof status === 'number' && status >= 400 && status <= 499 && status !== 408 && status !== 429;
+  return typeof code === 'string' && SIGNED_OUT_AUTH_CODES.has(code);
 }
 
 /**

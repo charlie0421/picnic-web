@@ -46,6 +46,7 @@ describe('identityFromSession', () => {
       accessToken: value.access_token,
       sessionId: 's1',
       email: 'fan@example.com',
+      accountLabel: 'fan@example.com',
     });
   });
 
@@ -71,6 +72,115 @@ describe('identityFromSession', () => {
 
   it('이메일이 문자열이 아니면 null 로 둔다', () => {
     expect(identityFromSession(session(USER_1, 's1', null))?.email).toBeNull();
+  });
+
+  describe('accountLabel(화면에 보여 줄 계정 이름)', () => {
+    /** 이메일과 user_metadata 를 바꾼 세션. */
+    function withUser(email: unknown, metadata?: Record<string, unknown>) {
+      const value = session(USER_1, 's1', null);
+      return { ...value, user: { id: USER_1, email, ...(metadata ? { user_metadata: metadata } : {}) } };
+    }
+    const labelOf = (value: unknown) => identityFromSession(value)?.accountLabel;
+
+    it('이메일이 있으면 이메일이다(이름이 있어도)', () => {
+      expect(labelOf(withUser('fan@example.com', { name: '피크닉 팬' }))).toBe('fan@example.com');
+    });
+
+    it('이메일이 없으면 user_metadata.name 이다', () => {
+      const value = withUser(null, { name: '피크닉 팬' });
+      expect(labelOf(value)).toBe('피크닉 팬');
+      // 기존 email 필드는 그대로 null 이다.
+      expect(identityFromSession(value)?.email).toBeNull();
+    });
+
+    it.each([
+      [{ name: 'n', full_name: 'f', nickname: 'k', preferred_username: 'p', user_name: 'u' }, 'n'],
+      [{ full_name: 'f', nickname: 'k', preferred_username: 'p', user_name: 'u' }, 'f'],
+      [{ nickname: 'k', preferred_username: 'p', user_name: 'u' }, 'k'],
+      [{ preferred_username: 'p', user_name: 'u' }, 'p'],
+      [{ user_name: 'u' }, 'u'],
+    ])('대체 순서는 name, full_name, nickname, preferred_username, user_name (%#)', (metadata, expected) => {
+      expect(labelOf(withUser(undefined, metadata))).toBe(expected);
+    });
+
+    it('공백뿐인 값은 건너뛰고, 쓰는 값은 앞뒤 공백을 지운다', () => {
+      expect(labelOf(withUser('', { name: '   ', full_name: '\t\n', nickname: '  팬  ' }))).toBe('팬');
+    });
+
+    it('보이지 않는 문자(U+200B)뿐인 값은 건너뛴다', () => {
+      expect(labelOf(withUser(null, { name: '​', full_name: 'Fan' }))).toBe('Fan');
+    });
+
+    it('U+2060 과 공백뿐인 값은 건너뛴다', () => {
+      expect(labelOf(withUser(null, { name: ' ⁠ ⁠ ', nickname: '팬' }))).toBe('팬');
+      expect(labelOf(withUser(null, { name: '⁠ ⁠' }))).toBeNull();
+    });
+
+    it('보이는 글자 사이의 결합 문자(ZWJ)는 그대로 둔다', () => {
+      const name = '👩‍💻 dev';
+      expect(labelOf(withUser(null, { name, full_name: 'Fan' }))).toBe(name);
+    });
+
+    it.each([
+      ['한글 채움 문자 U+3164', 'ㅤ'],
+      ['한글 초성·중성 채움 U+115F U+1160', 'ᅟᅠ'],
+      ['반각 한글 채움 U+FFA0', 'ﾠ'],
+      ['결합 자소 연결자 U+034F', '͏'],
+      ['이형 선택자 U+FE0F', '️'],
+      ['점자 빈칸 U+2800', '⠀'],
+    ])('빈칸으로 보이는 문자뿐인 값은 건너뛴다: %s', (_title, name) => {
+      expect(labelOf(withUser(null, { name, full_name: 'Fan' }))).toBe('Fan');
+      expect(labelOf(withUser(null, { name }))).toBeNull();
+    });
+
+    it('유니코드 속성 정규식을 만들지 못하는 브라우저에서도 모듈이 열리고 이름을 돌려준다', async () => {
+      const Original = RegExp;
+      const Stub = function (pattern: string | RegExp, flags?: string) {
+        if (typeof pattern === 'string' && pattern.includes('\\p{')) throw new SyntaxError('Invalid regular expression');
+        return new Original(pattern, flags);
+      } as unknown as RegExpConstructor;
+      Stub.prototype = Original.prototype;
+      vi.stubGlobal('RegExp', Stub);
+      vi.resetModules();
+      try {
+        const fresh = await import('@/lib/required-agreement/browser-identity');
+        const value = withUser(null, { name: '  Fan  ' });
+        expect(fresh.identityFromSession(value)?.accountLabel).toBe('Fan');
+        // 판정을 못 해도 공백뿐인 값은 trim 으로 건너뛴다.
+        expect(fresh.identityFromSession(withUser(null, { name: '   ', nickname: '팬' }))?.accountLabel).toBe('팬');
+      } finally {
+        vi.unstubAllGlobals();
+        vi.resetModules();
+      }
+    });
+
+    it('문자열이 아닌 값은 건너뛴다', () => {
+      expect(labelOf(withUser(42, { name: 7, full_name: { first: 'a' }, nickname: ['k'], user_name: 'u' }))).toBe('u');
+    });
+
+    it('긴 값은 80자(코드 포인트)로 자른다', () => {
+      expect(labelOf(withUser(null, { name: 'a'.repeat(200) }))).toBe('a'.repeat(80));
+      // 서로게이트 쌍을 반으로 가르지 않는다.
+      const label = labelOf(withUser(null, { name: '🎉'.repeat(100) }));
+      expect(Array.from(label ?? '')).toHaveLength(80);
+      expect(label).toBe('🎉'.repeat(80));
+    });
+
+    it.each([
+      ['user_metadata 없음', withUser(null)],
+      ['user_metadata 가 객체가 아님', { ...withUser(null), user: { id: USER_1, email: null, user_metadata: 'name' } }],
+      ['쓸 값 없음', withUser(null, { name: ' ', avatar_url: 'https://example.com/a.png' })],
+    ])('쓸 수 있는 값이 없으면 null (%s)', (_label, value) => {
+      expect(labelOf(value)).toBeNull();
+    });
+
+    it('토큰만으로 만든 신원은 accountLabel 이 null 이고 key 는 그대로다', () => {
+      const value = session();
+      const fromToken = identityFromSession({ access_token: value.access_token });
+      expect(fromToken?.accountLabel).toBeNull();
+      expect(fromToken?.key).toBe(`${USER_1}:s1`);
+      expect(fromToken?.key).toBe(identityFromSession(value)?.key);
+    });
   });
 });
 

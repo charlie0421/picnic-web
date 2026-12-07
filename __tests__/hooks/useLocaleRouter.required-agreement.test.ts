@@ -33,9 +33,11 @@ vi.mock('@/lib/supabase/auth-store', () => ({
 }));
 
 import { useLocaleRouter } from '@/hooks/useLocaleRouter';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearProfileConfirmation();
   getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
 });
 
@@ -58,6 +60,8 @@ describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
 
   it('현재 회원의 프로필이 로드됐으면 언어를 쓴다', async () => {
     getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+    // 프로필이 /api/user/profile 성공 응답에서 왔다는 기록
+    markProfileConfirmed('user-1');
     const { result } = renderHook(() => useLocaleRouter());
     await act(async () => { await result.current.changeLocale('zh-cn'); });
     expect(from).toHaveBeenCalledWith('user_profiles');

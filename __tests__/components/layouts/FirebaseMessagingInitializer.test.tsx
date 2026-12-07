@@ -42,6 +42,7 @@ vi.mock('firebase/messaging', () => ({
 }));
 
 import FirebaseMessagingInitializer from '@/components/layouts/FirebaseMessagingInitializer';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 async function settle() {
   await act(async () => {
@@ -54,6 +55,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sentAuthorization.length = 0;
   auth = { user: null, userProfile: null };
+  clearProfileConfirmation();
   vi.stubEnv('NODE_ENV', 'production');
   vi.stubEnv('NEXT_PUBLIC_ENABLE_FIREBASE_MESSAGING', 'true');
   vi.stubEnv('NEXT_PUBLIC_FIREBASE_API_KEY', 'k');
@@ -98,12 +100,24 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  // 개발 환경 가짜 프로필이나 실패한 재로드 뒤 남은 프로필처럼, API 가 확인하지 않은 프로필은 동의 증거가 아니다.
+  it('같은 id 의 프로필이라도 API 확인 기록이 없으면 아무것도 시작하지 않는다', async () => {
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(register).not.toHaveBeenCalled();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('프로필이 로드되면 권한을 묻고 토큰을 등록한다', async () => {
     auth = { user: { id: 'user-1' }, userProfile: null };
     const view = render(<FirebaseMessagingInitializer />);
     await settle();
     expect(invoke).not.toHaveBeenCalled();
 
+    // 저장소는 프로필을 넣기 전에 확인 기록을 남긴다.
+    markProfileConfirmed('user-1');
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
     view.rerender(<FirebaseMessagingInitializer />);
     await settle();
@@ -119,6 +133,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
   it('확인한 세션의 토큰으로 등록한다: 확인 뒤 다른 탭이 회원을 바꿔도 바뀐 회원으로 등록하지 않는다', async () => {
     // 첫 읽기(확인)는 user-1, 그 뒤 저장된 세션은 다른 회원 user-2 로 바뀐다.
     getSession.mockResolvedValueOnce(sessionOf('user-1')).mockResolvedValue(sessionOf('user-2'));
+    markProfileConfirmed('user-1');
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
     render(<FirebaseMessagingInitializer />);
     await settle();
@@ -128,6 +143,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
 
   it('세션의 사용자가 프로필과 다르면 등록하지 않는다', async () => {
     getSession.mockResolvedValueOnce(sessionOf('user-2'));
+    markProfileConfirmed('user-1');
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
     render(<FirebaseMessagingInitializer />);
     await settle();
@@ -137,6 +153,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
 
   it('운영 빌드가 아니면 프로필이 있어도 시작하지 않는다', async () => {
     vi.stubEnv('NODE_ENV', 'test');
+    markProfileConfirmed('user-1');
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
     render(<FirebaseMessagingInitializer />);
     await settle();
@@ -146,6 +163,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
 
   it('기능 플래그가 false 이면 프로필이 있어도 시작하지 않는다', async () => {
     vi.stubEnv('NEXT_PUBLIC_ENABLE_FIREBASE_MESSAGING', 'false');
+    markProfileConfirmed('user-1');
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
     render(<FirebaseMessagingInitializer />);
     await settle();

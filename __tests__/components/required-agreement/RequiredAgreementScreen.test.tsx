@@ -6,7 +6,7 @@
  * 현재 계정의 상태를 다시 읽으며, 이전 계정의 늦은 응답은 화면을 바꾸지 않는다.
  */
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const readStatus = vi.fn();
@@ -55,6 +55,15 @@ const identity = (userId = USER_1, sessionId = 's1', email = 'fan@example.com') 
   accessToken: `token-${userId}-${sessionId}`,
   sessionId,
   email,
+  // identityFromSession 처럼 이메일이 있으면 그것을 보여 준다.
+  accountLabel: email as string | null,
+});
+/** 이메일을 공유하지 않은 소셜 로그인 계정. 화면은 메타데이터의 이름을 보여 준다. */
+const NAME_ONLY = '피크닉 팬';
+const nameOnly = (userId = USER_1, sessionId = 's1') => ({
+  ...identity(userId, sessionId),
+  email: null,
+  accountLabel: NAME_ONLY,
 });
 const pending = (userId = USER_1) => ({ userId, agreed: false, terms: null, privacy: null });
 const agreed = (userId = USER_1) => ({ userId, agreed: true, terms: T, privacy: T });
@@ -417,6 +426,80 @@ describe('RequiredAgreementScreen', () => {
       expect(replace).not.toHaveBeenCalled();
     });
 
+    // 다른 탭에서 계정을 바꾸고 돌아왔는데 새 계정의 상태 조회도 실패한 경우. 어느 계정을 탈퇴하는지 보여야 한다.
+    it('계정이 바뀌고 새 계정의 조회도 실패하면 패널을 닫고, 안내와 새 계정을 보여 주며 탈퇴를 보내지 않는다', async () => {
+      readStatus.mockRejectedValue(new RequiredAgreementError('UNAVAILABLE'));
+      render(<RequiredAgreementScreen />);
+      fireEvent.click(await screen.findByRole('button', { name: 'required_agreement_withdraw_link' }));
+      const ack = screen.getByRole('checkbox', { name: 'required_agreement_withdraw_ack' });
+      fireEvent.click(ack);
+      expect(ack).toBeChecked();
+
+      readBrowserIdentity.mockResolvedValue(identity(USER_2, 's9', 'other@example.com'));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      await waitFor(() => expect(readStatus).toHaveBeenLastCalledWith(expect.objectContaining({ key: `${USER_2}:s9` })));
+      expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_error_unavailable');
+      expect(screen.queryByRole('checkbox', { name: 'required_agreement_withdraw_ack' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'required_agreement_withdraw_confirm' })).not.toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('required_agreement_error_session_changed');
+      expect(screen.getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(screen.getByText('other@example.com')).toBeInTheDocument();
+      expect(screen.queryByText('fan@example.com')).not.toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // 다시 열면 패널 안에 탈퇴할 계정(새 계정)이 보이고 확인 체크는 해제 상태다.
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_link' }));
+      const panel = screen.getByRole('region', { name: 'required_agreement_withdraw_title' });
+      expect(within(panel).getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(within(panel).getByText('other@example.com')).toBeInTheDocument();
+      expect(within(panel).getByRole('checkbox', { name: 'required_agreement_withdraw_ack' })).not.toBeChecked();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('조회 실패 화면은 확인한 계정을 보여 준다', async () => {
+      readStatus.mockRejectedValue(new RequiredAgreementError('UNAVAILABLE'));
+      render(<RequiredAgreementScreen />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_error_unavailable');
+      expect(screen.getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(screen.getByText('fan@example.com')).toBeInTheDocument();
+      expect(screen.queryByText('required_agreement_error_session_changed')).not.toBeInTheDocument();
+    });
+
+    it('이메일이 없는 계정으로 바뀌면 계정 줄 없이 안내만 보여 준다', async () => {
+      readStatus.mockRejectedValue(new RequiredAgreementError('UNAVAILABLE'));
+      render(<RequiredAgreementScreen />);
+      await screen.findByRole('button', { name: 'required_agreement_withdraw_link' });
+
+      readBrowserIdentity.mockResolvedValue({ ...identity(USER_2, 's9'), email: null, accountLabel: null });
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      await waitFor(() => expect(readStatus).toHaveBeenLastCalledWith(expect.objectContaining({ key: `${USER_2}:s9` })));
+      expect(await screen.findByRole('status')).toHaveTextContent('required_agreement_error_session_changed');
+      expect(screen.queryByText('required_agreement_account_label')).not.toBeInTheDocument();
+      expect(screen.queryByText('fan@example.com')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_link' }));
+      expect(screen.queryByText('required_agreement_account_label')).not.toBeInTheDocument();
+    });
+
+    it('이메일 없이 이름만 있는 계정은 계정 줄과 열린 탈퇴 패널에 이름을 보여 준다', async () => {
+      readBrowserIdentity.mockResolvedValue(nameOnly());
+      readStatus.mockRejectedValue(new RequiredAgreementError('UNAVAILABLE'));
+      render(<RequiredAgreementScreen />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_error_unavailable');
+      expect(screen.getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(screen.getByText(NAME_ONLY)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_link' }));
+      const panel = screen.getByRole('region', { name: 'required_agreement_withdraw_title' });
+      expect(within(panel).getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(within(panel).getByText(NAME_ONLY)).toBeInTheDocument();
+    });
+
     it('신원을 확인하지 못한 실패에는 탈퇴 입구가 없다', async () => {
       readBrowserIdentity.mockRejectedValueOnce(new Error('BROWSER_SESSION_UNAVAILABLE'));
       render(<RequiredAgreementScreen />);
@@ -469,6 +552,49 @@ describe('RequiredAgreementScreen', () => {
         confirm: screen.getByRole('button', { name: 'required_agreement_withdraw_confirm' }),
       };
     }
+
+    it('열린 패널 안에 탈퇴할 계정을 보여 준다', async () => {
+      await openWithdraw();
+      const panel = screen.getByRole('region', { name: 'required_agreement_withdraw_title' });
+      expect(within(panel).getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(within(panel).getByText('fan@example.com')).toBeInTheDocument();
+    });
+
+    it('이메일 없이 이름만 있는 계정은 동의 화면의 계정 줄과 열린 패널에 이름을 보여 준다', async () => {
+      readBrowserIdentity.mockResolvedValue(nameOnly());
+      await renderRequired();
+      expect(screen.getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(screen.getByText(NAME_ONLY)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_link' }));
+      const panel = screen.getByRole('region', { name: 'required_agreement_withdraw_title' });
+      expect(within(panel).getByText('required_agreement_account_label')).toBeInTheDocument();
+      expect(within(panel).getByText(NAME_ONLY)).toBeInTheDocument();
+    });
+
+    it('이름이 HTML 처럼 보여도 글자로 보여 준다', async () => {
+      const markup = '<img src=x onerror=alert(1)>';
+      readBrowserIdentity.mockResolvedValue({ ...nameOnly(), accountLabel: markup });
+      await renderRequired();
+      expect(screen.getByText(markup)).toBeInTheDocument();
+      expect(document.querySelector('img[src="x"]')).toBeNull();
+    });
+
+    it('이메일도 이름도 없는 계정으로 바뀌면 동의 화면에 계정 줄 없이 안내만 보여 준다', async () => {
+      await renderRequired();
+      readBrowserIdentity.mockResolvedValue({ ...identity(USER_2, 's9'), email: null, accountLabel: null });
+      readStatus.mockResolvedValue(pending(USER_2));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await waitFor(() => expect(readStatus).toHaveBeenLastCalledWith(expect.objectContaining({ key: `${USER_2}:s9` })));
+      await screen.findByRole('checkbox', { name: 'required_agreement_terms_label' });
+      expect(screen.getByText('required_agreement_error_session_changed')).toBeInTheDocument();
+      expect(screen.queryByText('required_agreement_account_label')).not.toBeInTheDocument();
+      expect(screen.queryByText('fan@example.com')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_link' }));
+      expect(screen.queryByText('required_agreement_account_label')).not.toBeInTheDocument();
+    });
 
     it('확인 체크 전에는 탈퇴하기가 꺼져 있고, 취소하면 닫힌다', async () => {
       const { ack, confirm } = await openWithdraw();

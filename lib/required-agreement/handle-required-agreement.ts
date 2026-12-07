@@ -6,6 +6,7 @@
  * 거절된 쓰기를 다시 보내거나 대기열에 넣지 않는다. 동의 뒤에는 사용자가 직접 다시 실행한다.
  */
 import { DEFAULT_LANGUAGE } from '@/config/settings';
+import { isChartHost } from '@/lib/charts/contract';
 import { agreementPagePath, agreementPathKind, localeOfPath } from './contract';
 
 export const REQUIRED_AGREEMENT_CODE = 'REQUIRED_AGREEMENT';
@@ -53,18 +54,24 @@ function languageOf(win: Window, pathname: string): string {
  * 현재 경로 + 쿼리를 returnTo 로 동의 화면에 `location.assign` 한다.
  * 동의 화면을 포함한 면제 화면(약관·로그인 등, D2)에서는 아무것도 하지 않는다.
  * 약관을 새 탭에서 읽는 중에 배경 요청 하나로 화면을 빼앗지 않기 위해서다.
+ * 차트 호스트에서도 이동하지 않는다. 그 호스트는 동의 화면을 주 호스트로 보내는데,
+ * 세션 쿠키가 호스트 전용이라 거기서는 거절된 세션이 아니다(다른 계정이거나 로그아웃 상태).
+ *
+ * 지금 또는 중복 방지 시간 안에 이동을 시작했으면 true, 아무것도 하지 않았으면 false.
  */
-export function redirectToRequiredAgreement(win: Window = globalThis.window): void {
-  if (!win?.location) return;
+export function redirectToRequiredAgreement(win: Window = globalThis.window): boolean {
+  if (!win?.location) return false;
   const { pathname, search } = win.location;
-  if (agreementPathKind(pathname) === 'exempt') return;
+  if (agreementPathKind(pathname) === 'exempt') return false;
+  if (isChartHost(win.location.hostname)) return false;
 
   const now = Date.now();
   const last = recentRedirects.get(win);
-  if (last !== undefined && now - last < REDIRECT_DEDUPE_MS) return;
+  if (last !== undefined && now - last < REDIRECT_DEDUPE_MS) return true;
   recentRedirects.set(win, now);
 
   win.location.assign(agreementPagePath(languageOf(win, pathname), `${pathname}${search ?? ''}`));
+  return true;
 }
 
 export type AgreementRequirementCheck = 'redirected' | 'unavailable' | 'not-required';
@@ -75,6 +82,7 @@ export type AgreementRequirementCheck = 'redirected' | 'unavailable' | 'not-requ
  * 그래서 응답 대신 동의 상태를 직접 다시 읽어 판단한다. 던지지 않는다.
  *
  * - 동의 미완료 또는 조회가 권한 거절(FORBIDDEN): 동의 화면으로 보내고 'redirected'.
+ *   이 화면이 동의 화면으로 갈 수 없으면(면제 화면·차트 호스트) 이동하지 않고 'unavailable'.
  * - 그 밖의 조회 실패: 'unavailable'(호출부의 일시 오류 상태).
  * - 세션이 없거나 동의 완료: 'not-required'(원래 오류를 그대로 처리).
  */
@@ -99,8 +107,8 @@ export async function redirectIfAgreementRequired(
     } catch (error) {
       if (clientModule.requiredAgreementErrorKind(error) !== 'FORBIDDEN') return 'unavailable';
     }
-    redirectToRequiredAgreement(win);
-    return 'redirected';
+    // 이동하지 못하면(면제 화면·차트 호스트) 화면이 그대로 남으므로 일시 오류로 답한다.
+    return redirectToRequiredAgreement(win) ? 'redirected' : 'unavailable';
   } catch {
     return 'unavailable';
   }
@@ -110,14 +118,18 @@ export async function redirectIfAgreementRequired(
  * 현재 로그인 회원의 프로필이 로드됐는지(D12). `/api/user/profile` 이 200 이었다는 뜻이고,
  * 그 경로는 동의 전 회원에게 403 이라 동의한 회원임을 뜻한다.
  * FCM 등록·프로필 언어 쓰기 같은 부수 효과는 이 값이 true 일 때만 시작한다.
+ * 개발 환경 가짜 프로필은 같은 id 라도 API 확인 기록이 없어 false 다.
  */
 export async function hasLoadedMemberProfile(userId: string | null | undefined): Promise<boolean> {
   if (!userId) return false;
   try {
     // 인증 저장소는 Supabase 클라이언트를 함께 불러오므로 필요할 때만 읽는다.
-    const { AuthStore } = await import('@/lib/supabase/auth-store');
+    const [{ AuthStore }, { getConfirmedProfileUserId }] = await Promise.all([
+      import('@/lib/supabase/auth-store'),
+      import('@/lib/supabase/auth-store-profile-confirmation'),
+    ]);
     const profile = AuthStore.getInstance().getState().userProfile;
-    return !!profile && profile.id === userId;
+    return !!profile && profile.id === userId && getConfirmedProfileUserId() === userId;
   } catch {
     return false;
   }

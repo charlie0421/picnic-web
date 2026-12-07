@@ -137,6 +137,8 @@ const renderCampaignList = (answer: () => Response) => {
 };
 
 it('sends a member who has not agreed to the agreement screen once, without the forbidden text', async () => {
+    // 이동을 시작한 경우(주 호스트). 화면은 지금처럼 바꾸지 않는다.
+    redirectMock.mockReturnValue(true);
     const fetchMock = renderCampaignList(() =>
         Response.json({ success: false, error: 'agree first', code: 'REQUIRED_AGREEMENT' }, { status: 403 }),
     );
@@ -146,6 +148,36 @@ it('sends a member who has not agreed to the agreement screen once, without the 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
     expect(screen.queryByText(en.kpop_dashboard.error, { exact: false })).toBeNull();
+    expect(screen.queryByText(en.kpop_fandom.agreementRequired, { exact: false })).toBeNull();
+    expect(screen.queryByRole('link', { name: en.kpop_fandom.agreementAction })).toBeNull();
+    search = new URLSearchParams();
+});
+
+// 차트 호스트에서는 이동하지 않는다(동의 화면은 주 호스트에 있고 세션 쿠키는 호스트 전용이다).
+it('shows the agreement notice in place when the agreement screen cannot be opened here', async () => {
+    redirectMock.mockReturnValue(false);
+    let agreed = false;
+    const fetchMock = renderCampaignList(() =>
+        agreed
+            ? Response.json([{ id: campaignId, name: 'Campaign', shared: false }])
+            : Response.json({ success: false, error: 'agree first', code: 'REQUIRED_AGREEMENT' }, { status: 403 }),
+    );
+    await screen.findByText(en.kpop_fandom.agreementRequired, { exact: false });
+    const link = screen.getByRole('link', { name: en.kpop_fandom.agreementAction });
+    expect(link).toHaveAttribute('href', '/en/required-agreement');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
+    expect(screen.queryByRole('link', { name: en.kpop_dashboard.b2bAction })).toBeNull();
+    expect(redirectMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 같은 계정이 주 사이트나 앱에서 동의한 뒤 다시 시도하면 요청을 다시 보낸다.
+    agreed = true;
+    fireEvent.click(screen.getByRole('button', { name: en.kpop_dashboard.retry }));
+    await screen.findByRole('option', { name: 'Campaign' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(en.kpop_fandom.agreementRequired, { exact: false })).toBeNull();
     search = new URLSearchParams();
 });
 

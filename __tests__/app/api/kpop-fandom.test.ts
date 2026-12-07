@@ -179,7 +179,7 @@ describe('fandom report API — required agreement on the signed-in branches', (
 
     it.each(CAMPAIGN_BRANCHES)('%s: a cookie session that Auth does not verify is signed out (403 forbidden)', async (_label, query) => {
         signedIn('agreed');
-        getUser.mockResolvedValue({ data: { user: null }, error: { name: 'AuthApiError', status: 401 } });
+        getUser.mockResolvedValue({ data: { user: null }, error: { name: 'AuthApiError', status: 403, code: 'bad_jwt' } });
         const upstream = vi.fn(async () => Response.json([]));
         vi.stubGlobal('fetch', upstream);
         const r = await request(query);
@@ -215,6 +215,24 @@ describe('fandom report API — required agreement on the signed-in branches', (
         expect(await r.json()).toEqual({ error: 'unavailable' });
         expect(r.headers.get('cache-control')).toBe('private, no-store');
         expect(r.headers.get('vary')).toBe('Cookie, Authorization');
+        expect(upstream).not.toHaveBeenCalled();
+        expect(rpc).not.toHaveBeenCalled();
+    });
+
+    // 다른 요청과 겹친 검증(409 conflict)·코드 없는 4xx 는 로그아웃의 근거가 아니다.
+    it.each(
+        CAMPAIGN_BRANCHES.flatMap(([label, query]) => [
+            [label, '409 conflict', query, { name: 'AuthApiError', status: 409, code: 'conflict' }],
+            [label, '코드 없는 401', query, { name: 'AuthApiError', status: 401 }],
+        ]),
+    )('%s: Auth error %s gives the unavailable answer and makes no RPC call', async (_label, _kind, query, error) => {
+        signedIn('agreed');
+        getUser.mockResolvedValue({ data: { user: null }, error });
+        const upstream = vi.fn(async () => Response.json([]));
+        vi.stubGlobal('fetch', upstream);
+        const r = await request(query);
+        expect(r.status).toBe(503);
+        expect(await r.json()).toEqual({ error: 'unavailable' });
         expect(upstream).not.toHaveBeenCalled();
         expect(rpc).not.toHaveBeenCalled();
     });

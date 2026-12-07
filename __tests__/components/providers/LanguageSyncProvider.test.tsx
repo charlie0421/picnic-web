@@ -45,6 +45,7 @@ vi.mock('@/lib/supabase/auth-store', () => ({
 }));
 
 import { LanguageSyncProvider } from '@/components/providers/LanguageSyncProvider';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 const clearLocaleCookie = () => {
   document.cookie = 'locale=; path=/; max-age=0';
@@ -135,7 +136,7 @@ it('cancels an obsolete idle decision after hydration changes the current langua
 });
 
 describe('first-visit preference persistence and idle cleanup', () => {
-  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); clearLocaleCookie(); globalLoading=false; translationLoading=false; currentLanguage='en'; getUser.mockResolvedValue({data:{user:null}}); loadedProfile={id:'synthetic-user'}; });
+  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); clearLocaleCookie(); globalLoading=false; translationLoading=false; currentLanguage='en'; getUser.mockResolvedValue({data:{user:null}}); loadedProfile={id:'synthetic-user'}; clearProfileConfirmation(); });
   it('does not write user_profiles.language before the member profile is loaded (PICNIC-3353 D12)', async () => {
     vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
     getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
@@ -159,7 +160,8 @@ describe('first-visit preference persistence and idle cleanup', () => {
     currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     expect(updateProfile).not.toHaveBeenCalled();
-    await act(async () => { resolveProfile({id:'synthetic-user'}); await vi.advanceTimersByTimeAsync(0); });
+    // 저장소는 성공 응답이면 확인 기록을 남긴 뒤 로드를 끝낸다.
+    await act(async () => { markProfileConfirmed('synthetic-user'); resolveProfile({id:'synthetic-user'}); await vi.advanceTimersByTimeAsync(0); });
     expect(loadUserProfile).toHaveBeenCalledWith('synthetic-user');
     expect(updateProfile).toHaveBeenCalledTimes(1); expect(updateProfile).toHaveBeenCalledWith({language:'ko'});
     view.unmount();
@@ -177,6 +179,29 @@ describe('first-visit preference persistence and idle cleanup', () => {
     expect(fromTable).not.toHaveBeenCalled(); expect(updateProfile).not.toHaveBeenCalled();
     view.unmount();
   });
+  // 같은 id 의 프로필이라도 /api/user/profile 성공으로 확인된 것만 동의 증거다(개발 환경 가짜 프로필 제외).
+  it('does not write when a cached same-user profile is not confirmed by the profile API', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(document.cookie).toContain('locale=ko');
+    expect(fromTable).not.toHaveBeenCalled(); expect(updateProfile).not.toHaveBeenCalled(); view.unmount();
+  });
+  it('does not write when the in-flight load resolves a same-user profile without confirmation', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    loadedProfile=null;
+    let resolveProfile: (profile: { id: string } | null) => void = () => {};
+    loadUserProfile.mockImplementationOnce(() => new Promise(resolve => { resolveProfile = resolve; }));
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => { resolveProfile({id:'synthetic-user'}); await vi.advanceTimersByTimeAsync(0); });
+    expect(loadUserProfile).toHaveBeenCalledWith('synthetic-user');
+    expect(fromTable).not.toHaveBeenCalled(); expect(updateProfile).not.toHaveBeenCalled(); view.unmount();
+  });
   it('does not write when the loaded profile belongs to another user', async () => {
     vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
     getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
@@ -190,6 +215,7 @@ describe('first-visit preference persistence and idle cleanup', () => {
   it('preserves preference persistence when hydration already selected the device language', async () => {
     vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
     getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    markProfileConfirmed('synthetic-user');
     const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
     currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });

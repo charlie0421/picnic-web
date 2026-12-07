@@ -10,6 +10,7 @@
 import { UserProfiles } from '@/types/interfaces';
 import { debugLog, type AuthStoreAccessor } from './auth-store-types';
 import { REQUIRED_AGREEMENT_UNAVAILABLE_CODE } from '@/lib/required-agreement/handle-required-agreement';
+import { clearProfileConfirmation, markProfileConfirmed } from './auth-store-profile-confirmation';
 
 // 서버가 세션을 거절한 401 의 code(lib/required-agreement/server.ts).
 const UNAUTHORIZED_CODE = 'UNAUTHORIZED';
@@ -94,6 +95,10 @@ export async function signOutImpl(store: AuthStoreAccessor): Promise<void> {
 
 // ─── loadUserProfile ────────────────────────────────────
 
+function isCurrentUser(store: AuthStoreAccessor, userId: string): boolean {
+  return store.getState().user?.id === userId;
+}
+
 export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: string): Promise<UserProfiles | null> {
   const currentState = store.getState();
   if (!currentState.isAuthenticated || !currentState.user || currentState.user.id !== userId) {
@@ -119,6 +124,8 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
     return cachedPromise;
   }
 
+  // 이번 로드가 API 성공으로 끝났는지. 아니면 이 사용자의 확인 기록을 지운다(D12).
+  let confirmed = false;
   const loadPromise = (async () => {
     try {
       debugLog('🔍 [AuthStore] API를 통한 프로필 조회 시작:', { userId: userId.substring(0, 8) + '...' });
@@ -183,6 +190,10 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
         open_gender: false
       };
 
+      // 응답을 기다리는 사이 저장소의 사용자가 바뀌었으면 결과를 버린다.
+      // 이전 사용자를 기록·저장하거나, 탈퇴 처리로 지금 사용자를 로그아웃시키지 않기 위해서다.
+      if (!isCurrentUser(store, userId)) return null;
+
       // 탈퇴(soft delete) 처리된 계정은 즉시 로그아웃 후 로그인 페이지로 이동
       if (userProfile.deleted_at) {
         console.warn('🗑️ [AuthStore] 탈퇴 계정 감지 - 강제 로그아웃 처리:', {
@@ -224,6 +235,11 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
         star_candy: userProfile.star_candy
       });
 
+      // 상태를 바꾸기 전에 기록해 구독자가 같은 시점에 확인된 프로필을 본다.
+      if (userProfile.id === userId) {
+        markProfileConfirmed(userId);
+        confirmed = true;
+      }
       store.updateState({
         ...store.getState(),
         userProfile,
@@ -232,6 +248,8 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
       return userProfile;
     } catch (error) {
       console.error('❌ [AuthStore] API 프로필 조회 예외:', error);
+      // 아래 가짜 프로필이 이전의 확인 기록을 물려받지 않게 먼저 지운다.
+      clearProfileConfirmation(userId);
 
       if (process.env.NODE_ENV === 'development') {
         debugLog('🔧 [AuthStore] 개발환경 - 기본 프로필 fallback');
@@ -239,7 +257,8 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
         const supabaseClient = store.getSupabaseClient();
         const { data: { user: currentUser } } = await supabaseClient?.auth.getUser() || { data: { user: null } };
 
-        if (currentUser && currentUser.id === userId) {
+        // 저장소의 사용자가 바뀌었으면 이전 사용자의 가짜 프로필을 쓰지 않는다.
+        if (currentUser && currentUser.id === userId && isCurrentUser(store, userId)) {
           const fallbackProfile: UserProfiles = {
             id: userId,
             email: currentUser.email || null,
@@ -285,6 +304,7 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
     }
   })()
     .finally(() => {
+      if (!confirmed) clearProfileConfirmation(userId);
       profileLoadPromises.delete(userId);
     });
 

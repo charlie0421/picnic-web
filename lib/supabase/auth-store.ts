@@ -24,6 +24,7 @@ import {
 
 import { performInstantUserAuthImpl, checkTokenStatusFromCookiesImpl } from './auth-store-auth';
 import { signOutImpl, loadUserProfileImpl } from './auth-store-profile';
+import { clearProfileConfirmation, getConfirmedProfileUserId } from './auth-store-profile-confirmation';
 
 // Re-export AuthContextType so that consumers can keep importing from './auth-store'
 export type { AuthContextType } from './auth-store-types';
@@ -234,6 +235,12 @@ export class AuthStore implements AuthStoreAccessor {
   updateState(newState: AuthContextType) {
     if (newState.isAuthenticated || newState.user || newState.session) replaySignals.setAuth('authenticated');
     else if (!newState.isInitialized || newState.isLoading) replaySignals.setAuth('unknown');
+    // 프로필 확인 기록(D12)은 같은 사용자와 그 프로필이 그대로일 때만 유지한다.
+    // 로그아웃·다른 사용자로의 변경·프로필 교체는 모두 여기를 지난다.
+    const confirmedUserId = getConfirmedProfileUserId();
+    if (confirmedUserId && (newState.user?.id !== confirmedUserId || newState.userProfile?.id !== confirmedUserId)) {
+      clearProfileConfirmation();
+    }
     const prevState = this.state;
     this.state = newState;
 

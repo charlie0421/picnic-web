@@ -130,8 +130,13 @@ export function chartHref(locale: string): string {
   return `/${(SUPPORTED_LANGUAGES as readonly string[]).includes(locale) ? locale : 'en'}/charts`;
 }
 
+/** 차트 호스트는 차트 화면만 준다. 다른 화면은 주 호스트로 가고, 호스트 전용 세션은 거기로 가지 않는다. */
+export function isChartHost(host: string | null | undefined): boolean {
+  return host?.toLowerCase() === 'chart.picnic.fan';
+}
+
 export function chartHostPath(host: string | null, pathname: string, preferred: string): string | null {
-  if (host?.toLowerCase() !== 'chart.picnic.fan') return null;
+  if (!isChartHost(host)) return null;
   if (pathname === '/') return `/${preferred}/charts`;
   const locale = pathname.replace(/^\//, '').replace(/\/$/, '');
   return (SUPPORTED_LANGUAGES as readonly string[]).includes(locale) ? `/${locale}/charts` : null;

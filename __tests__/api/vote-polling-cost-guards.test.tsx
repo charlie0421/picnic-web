@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useVotePolling } from '@/components/client/vote/detail/useVotePolling';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 import {
   getBrowserSafeTimerDelayMs,
   getVotePollingDelayMs,
@@ -102,6 +103,7 @@ describe('useVotePolling cost guards', () => {
     supabaseMocks.authGetUser.mockResolvedValue({ data: { user: null }, error: null });
     supabaseMocks.votePickReturns.mockResolvedValue({ data: [], error: null });
     authStoreMocks.state = { userProfile: null };
+    clearProfileConfirmation();
     vi.stubGlobal('fetch', vi.fn().mockImplementation(okResponse));
   });
 
@@ -383,6 +385,7 @@ describe('useVotePolling cost guards', () => {
 
   it('uses a user resolved after mount without restarting the polling effect', async () => {
     authStoreMocks.state = { userProfile: { id: 'user-1' } };
+    markProfileConfirmed('user-1');
     let resolveUser!: (value: unknown) => void;
     supabaseMocks.authGetUser.mockReturnValue(
       new Promise((resolve) => {
@@ -463,6 +466,7 @@ describe('useVotePolling cost guards', () => {
       expect(supabaseMocks.from).not.toHaveBeenCalled();
 
       authStoreMocks.state = { userProfile: { id: 'user-1' } };
+      markProfileConfirmed('user-1');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
       });

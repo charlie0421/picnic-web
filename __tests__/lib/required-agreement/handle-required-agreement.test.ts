@@ -30,6 +30,7 @@ import {
   REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
   RequiredAgreementRedirect,
 } from '@/lib/required-agreement/handle-required-agreement';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 function fakeWindow(pathname: string, search = '', htmlLang = '') {
   const assign = vi.fn();
@@ -119,6 +120,30 @@ describe('redirectToRequiredAgreement', () => {
 
   it('창이 없으면 아무것도 하지 않는다', () => {
     expect(() => redirectToRequiredAgreement(undefined as unknown as Window)).not.toThrow();
+    // undefined 는 기본값(jsdom 창)으로 바뀌므로 location 이 없는 창으로 확인한다.
+    expect(redirectToRequiredAgreement({} as Window)).toBe(false);
+  });
+
+  // 차트 호스트는 동의 화면을 주 호스트로 보낸다. 세션 쿠키는 호스트 전용이라 거기서는 같은 세션이 아니다.
+  it.each(['chart.picnic.fan', 'CHART.picnic.fan'])('차트 호스트(%s)에서는 이동하지 않고 false 다', (hostname) => {
+    const { win, assign } = fakeWindow('/ko/charts/artists', '?id=1');
+    (win.location as unknown as { hostname: string }).hostname = hostname;
+    expect(redirectToRequiredAgreement(win)).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('주 호스트에서는 이동하고 true 다. 중복 방지 창 안의 두 번째 호출도 true 지만 다시 이동하지 않는다', () => {
+    const { win, assign } = fakeWindow('/ko/charts/artists', '?id=1');
+    (win.location as unknown as { hostname: string }).hostname = 'www.picnic.fan';
+    expect(redirectToRequiredAgreement(win)).toBe(true);
+    expect(redirectToRequiredAgreement(win)).toBe(true);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('면제 화면에서는 false 다', () => {
+    const { win, assign } = fakeWindow('/ko/terms');
+    expect(redirectToRequiredAgreement(win)).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
   });
 });
 
@@ -135,15 +160,24 @@ describe('hasLoadedMemberProfile', () => {
   // 본문을 블록으로 둔다. 화살표가 mock 을 돌려주면 vitest 가 그것을 정리 함수로 부른다.
   beforeEach(() => {
     getState.mockReset();
+    clearProfileConfirmation();
   });
 
   it('같은 사용자의 프로필이 로드됐을 때만 true 다', async () => {
     getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+    markProfileConfirmed('user-1');
     await expect(hasLoadedMemberProfile('user-1')).resolves.toBe(true);
     await expect(hasLoadedMemberProfile('user-2')).resolves.toBe(false);
     await expect(hasLoadedMemberProfile(null)).resolves.toBe(false);
 
     getState.mockReturnValue({ userProfile: null });
+    await expect(hasLoadedMemberProfile('user-1')).resolves.toBe(false);
+  });
+
+  it('프로필 id 가 같아도 API 확인 기록이 없으면 false 다(개발 환경 가짜 프로필)', async () => {
+    getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+    await expect(hasLoadedMemberProfile('user-1')).resolves.toBe(false);
+    markProfileConfirmed('user-2');
     await expect(hasLoadedMemberProfile('user-1')).resolves.toBe(false);
   });
 
@@ -211,5 +245,25 @@ describe('redirectIfAgreementRequired', () => {
     const second = fakeWindow('/ko/star-candy');
     await expect(redirectIfAgreementRequired(second.win)).resolves.toBe('not-required');
     expect(second.assign).not.toHaveBeenCalled();
+  });
+
+  // 동의가 필요해도 이 화면이 동의 화면으로 갈 수 없으면 떠나지 않는다. 호출부는 평소 일시 오류로 보여 준다.
+  it.each([
+    ['면제 화면', '/ko/terms', undefined],
+    ['차트 호스트', '/ko/charts/artists', 'chart.picnic.fan'],
+  ])('동의 미완료라도 %s 에서는 이동하지 않고 unavailable 이다', async (_name, pathname, hostname) => {
+    rpc.mockResolvedValue({ data: { user_id: 'user-1', agreed: false, terms: null, privacy: null }, error: null });
+    const { win, assign } = fakeWindow(pathname);
+    if (hostname) (win.location as unknown as { hostname: string }).hostname = hostname;
+    await expect(redirectIfAgreementRequired(win)).resolves.toBe('unavailable');
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('동의 미완료이고 주 호스트면 지금처럼 이동하고 redirected 다', async () => {
+    rpc.mockResolvedValue({ data: { user_id: 'user-1', agreed: false, terms: null, privacy: null }, error: null });
+    const { win, assign } = fakeWindow('/ko/charts/artists');
+    (win.location as unknown as { hostname: string }).hostname = 'www.picnic.fan';
+    await expect(redirectIfAgreementRequired(win)).resolves.toBe('redirected');
+    expect(assign).toHaveBeenCalledTimes(1);
   });
 });

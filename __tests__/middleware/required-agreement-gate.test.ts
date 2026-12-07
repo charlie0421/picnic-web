@@ -431,6 +431,49 @@ describe('middleware required-agreement gate', () => {
       await expectSignedOut(malformed);
     });
 
+    // 4xx 라도 세션 없음을 말하는 Auth 코드가 아니면 모르는 것이다. 페이지가 같은 쿠키로 사용자를 다시 읽을 수 있다.
+    it('a returned AuthApiError 409 conflict is unavailable', async () => {
+      start('current', 'agreed');
+      claims.override = async () => ({
+        data: null,
+        error: Object.assign(new Error('conflict'), { name: 'AuthApiError', status: 409, code: 'conflict' }),
+      });
+      await expectUnavailable(signedIn);
+      const write = await visit(signedIn(), '/ko/vote', { method: 'POST' });
+      expect((await write.json()).code).toBe('REQUIRED_AGREEMENT_UNAVAILABLE');
+    });
+
+    it('a 409 conflict answer from the Auth server (real SDK error) is unavailable', async () => {
+      start('current', 'agreed');
+      failUserCheck(async () =>
+        new Response(JSON.stringify({ code: 'conflict', message: 'conflict' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json', 'x-supabase-api-version': '2024-01-01' },
+        }),
+      );
+      await expectUnavailable(signedIn);
+    });
+
+    it('a 4xx answer without an error code is unavailable', async () => {
+      start('current', 'agreed');
+      failUserCheck(async () =>
+        new Response(JSON.stringify({ message: 'forbidden' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json', 'x-supabase-api-version': '2024-01-01' },
+        }),
+      );
+      await expectUnavailable(signedIn);
+    });
+
+    it('a returned refresh_token_not_found (HTTP 400) is signed out', async () => {
+      start('current', 'agreed');
+      claims.override = async () => ({
+        data: null,
+        error: Object.assign(new Error('Invalid Refresh Token'), { name: 'AuthApiError', status: 400, code: 'refresh_token_not_found' }),
+      });
+      await expectSignedOut(signedIn);
+    });
+
     it('a rejected refresh token (HTTP 400) is signed out', async () => {
       start('revoked-elsewhere', 'agreed');
       await expectSignedOut(() => signedIn(past()));

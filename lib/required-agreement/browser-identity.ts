@@ -23,8 +23,49 @@ import { decodeJwtClaims } from './contract';
 export interface BrowserAgreementIdentity extends AgreementIdentity {
   /** 본인 탈퇴 요청에 싣는 session_id 클레임. 없으면 탈퇴를 요청하지 않는다. */
   sessionId: string | null;
-  /** 화면에 보여 줄 계정 이메일. */
+  /** 계정 이메일. */
   email: string | null;
+  /**
+   * 화면에 보여 줄 계정 이름. 이메일, 없으면 user_metadata 의 이름. 없으면 null.
+   * 이메일을 공유하지 않은 소셜 로그인 계정도 어느 계정인지 보이게 한다. key 에는 쓰지 않는다.
+   */
+  accountLabel: string | null;
+}
+
+/** 이메일이 없을 때 이름으로 쓰는 user_metadata 키. 앞의 것이 우선이다. */
+const LABEL_METADATA_KEYS = ['name', 'full_name', 'nickname', 'preferred_username', 'user_name'] as const;
+/** 긴 이름이 화면 배치를 깨지 않도록 자르는 길이(코드 포인트). */
+const ACCOUNT_LABEL_MAX = 80;
+/**
+ * 보이는 글자가 없는 값을 가리는 문자: 서식(Cf)·제어(Cc)·기본 무시 문자(한글 채움 U+3164 등)·공백·점자 빈칸.
+ * tsconfig 의 es5 대상은 u 플래그 리터럴을 막아 생성자로 만든다. 유니코드 속성을 모르는 브라우저에서는
+ * 생성자가 던진다. 모듈 로드가 깨지면 동의 화면이 열리지 않으므로 처음 쓸 때 만들고, 실패하면 trim 결과만 본다.
+ */
+let invisibleChars: RegExp | null | undefined;
+function invisibleCharsPattern(): RegExp | null {
+  if (invisibleChars === undefined) {
+    try {
+      invisibleChars = new RegExp('[\\p{Cf}\\p{Cc}\\p{Default_Ignorable_Code_Point}\\s\\u2800]', 'gu');
+    } catch {
+      invisibleChars = null;
+    }
+  }
+  return invisibleChars;
+}
+
+function accountLabelOf(email: string | null, metadata: unknown): string | null {
+  if (email) return email;
+  if (typeof metadata !== 'object' || metadata === null) return null;
+  for (const name of LABEL_METADATA_KEYS) {
+    const raw = (metadata as Record<string, unknown>)[name];
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    // trim 이 못 지우는 U+200B 등만 남으면 빈 이름이 보인다. 판정에만 쓰고 표시값은 두어 이름 속 ZWJ 를 지킨다.
+    const pattern = invisibleCharsPattern();
+    if (!(pattern ? value.replace(pattern, '') : value)) continue;
+    // 서로게이트 쌍을 가르지 않도록 코드 포인트로 자른다.
+    return Array.from(value).slice(0, ACCOUNT_LABEL_MAX).join('');
+  }
+  return null;
 }
 
 type AuthClient = {
@@ -40,7 +81,10 @@ async function browserAuth(): Promise<AuthClient> {
 /** 저장된 세션 객체를 신원으로 바꾼다. 형식이 맞지 않거나 사용자가 서로 다르면 null. */
 export function identityFromSession(session: unknown): BrowserAgreementIdentity | null {
   if (typeof session !== 'object' || session === null) return null;
-  const value = session as { access_token?: unknown; user?: { id?: unknown; email?: unknown } };
+  const value = session as {
+    access_token?: unknown;
+    user?: { id?: unknown; email?: unknown; user_metadata?: unknown };
+  };
   const accessToken = value.access_token;
   if (typeof accessToken !== 'string' || accessToken.length === 0) return null;
   const claims = decodeJwtClaims(accessToken);
@@ -53,7 +97,8 @@ export function identityFromSession(session: unknown): BrowserAgreementIdentity 
   // session_id 가 없으면 토큰마다 다른 신원으로 본다. 상태가 다른 세션으로 새지 않는다.
   const key = `${userId}:${sessionId ?? `token:${accessToken}`}`;
   const email = typeof value.user?.email === 'string' && value.user.email ? value.user.email : null;
-  return { key, userId, accessToken, sessionId, email };
+  const accountLabel = accountLabelOf(email, value.user?.user_metadata);
+  return { key, userId, accessToken, sessionId, email, accountLabel };
 }
 
 /** 세션 읽기 기한. 전송 기한은 RPC 를 보낸 뒤에야 시작하므로 그 앞 단계도 따로 막는다. */

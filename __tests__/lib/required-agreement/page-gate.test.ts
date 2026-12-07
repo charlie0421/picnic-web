@@ -8,7 +8,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { AgreementGate } from '@/lib/required-agreement/server';
-import { claimsFailureGate, decidePageGate, isPageGatePath, pageGateResponse, type PageGateDecision } from '@/lib/required-agreement/page-gate';
+import {
+  claimsFailureGate,
+  decidePageGate,
+  isDefinitelySignedOut,
+  isPageGatePath,
+  pageGateResponse,
+  type PageGateDecision,
+} from '@/lib/required-agreement/page-gate';
 
 const decide = (gate: AgreementGate, method: string, pathname: string, search = '', lang = 'ko'): PageGateDecision =>
   decidePageGate({ gate, method, pathname, search, lang });
@@ -138,9 +145,60 @@ describe('면제 경로와 화면이 아닌 경로', () => {
   });
 });
 
+describe('isDefinitelySignedOut — 허용 목록', () => {
+  const apiError = (status: number, code?: string) => Object.assign(new Error('auth'), { name: 'AuthApiError', status, code });
+  const SIGNED_OUT_CODES = [
+    ['bad_jwt', 403],
+    ['session_not_found', 403],
+    ['session_expired', 403],
+    ['refresh_token_not_found', 400],
+    ['refresh_token_already_used', 400],
+    ['user_not_found', 404],
+    ['user_banned', 403],
+  ] as const;
+
+  it.each(SIGNED_OUT_CODES)('Auth 코드 %s 는 로그아웃이다', (code, status) => {
+    expect(isDefinitelySignedOut(apiError(status, code))).toBe(true);
+  });
+
+  it.each([
+    ['오류 없음', null],
+    ['오류 없음(undefined)', undefined],
+    ['AuthSessionMissingError', Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400 })],
+    ['AuthSessionMissingError(상태 없음)', { name: 'AuthSessionMissingError' }],
+    ['AuthInvalidJwtError', Object.assign(new Error('JWT has expired'), { name: 'AuthInvalidJwtError', status: 400, code: 'invalid_jwt' })],
+  ])('%s 는 로그아웃이다', (_label, error) => {
+    expect(isDefinitelySignedOut(error)).toBe(true);
+  });
+
+  it.each([
+    // 다른 요청과 겹친 검증·갱신이다. 세션이 없어졌다는 근거가 아니다.
+    ['409 conflict', apiError(409, 'conflict')],
+    ['AuthRefreshDiscardedError(409, 코드 없음)', Object.assign(new Error('discarded'), { name: 'AuthRefreshDiscardedError', status: 409 })],
+    ['코드 없는 400', apiError(400)],
+    ['코드 없는 401', apiError(401)],
+    ['코드 없는 403', apiError(403)],
+    ['코드 없는 404', apiError(404)],
+    ['코드 없는 422', apiError(422)],
+    ['모르는 코드', apiError(400, 'validation_failed')],
+    ['목록에 없는 새 코드', apiError(403, 'some_future_code')],
+    ['문자열이 아닌 코드', Object.assign(new Error('x'), { name: 'AuthApiError', status: 403, code: 403 })],
+    ['AuthRetryableFetchError', Object.assign(new Error('fetch failed'), { name: 'AuthRetryableFetchError', status: 0 })],
+    ['AuthRetryableFetchError(목록 코드)', Object.assign(new Error('x'), { name: 'AuthRetryableFetchError', status: 400, code: 'bad_jwt' })],
+    ['AuthUnknownError', Object.assign(new Error('Unexpected token <'), { name: 'AuthUnknownError' })],
+    ['AuthUnknownError(목록 코드)', Object.assign(new Error('x'), { name: 'AuthUnknownError', status: 401, code: 'bad_jwt' })],
+    ['429', apiError(429, 'over_request_rate_limit')],
+    ['5xx', apiError(500, 'unexpected_failure')],
+    ['객체가 아닌 값', 'boom'],
+    ['숫자', 401],
+  ])('%s 는 로그아웃의 근거가 아니다', (_label, error) => {
+    expect(isDefinitelySignedOut(error)).toBe(false);
+  });
+});
+
 describe('claimsFailureGate — 검증된 사용자가 없을 때', () => {
   const retryable = Object.assign(new Error('fetch failed'), { name: 'AuthRetryableFetchError', status: 0 });
-  const apiError = (status: number) => Object.assign(new Error('auth'), { name: 'AuthApiError', status });
+  const apiError = (status: number, code?: string) => Object.assign(new Error('auth'), { name: 'AuthApiError', status, code });
 
   it.each([
     ['AuthRetryableFetchError', retryable],
@@ -149,6 +207,10 @@ describe('claimsFailureGate — 검증된 사용자가 없을 때', () => {
     ['status 429', apiError(429)],
     ['status 500', apiError(500)],
     ['status 503', apiError(503)],
+    // 4xx 라도 코드가 세션 없음을 말하지 않으면 모르는 것이다.
+    ['409 conflict', apiError(409, 'conflict')],
+    ['코드 없는 401', apiError(401)],
+    ['코드 없는 403', apiError(403)],
     // 세션이 없다는 확실한 근거가 아니면 로그인 상태를 모르는 것이다.
     ['상태 없는 값', { name: 'Error' }],
     ['AuthUnknownError(상태 없음)', Object.assign(new Error('Unexpected token <'), { name: 'AuthUnknownError', status: undefined })],
@@ -174,11 +236,12 @@ describe('claimsFailureGate — 검증된 사용자가 없을 때', () => {
   it.each([
     ['세션 없음', Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400 })],
     ['세션 없음(상태 없음)', { name: 'AuthSessionMissingError' }],
-    ['무효 토큰', apiError(401)],
-    ['권한 없음', apiError(403)],
-    ['거절된 refresh token', apiError(400)],
-    ['status 404', apiError(404)],
-    ['status 422', apiError(422)],
+    ['무효 토큰', apiError(403, 'bad_jwt')],
+    ['끝난 세션', apiError(403, 'session_expired')],
+    ['거절된 refresh token', apiError(400, 'refresh_token_not_found')],
+    ['이미 쓴 refresh token', apiError(400, 'refresh_token_already_used')],
+    ['없는 사용자', apiError(404, 'user_not_found')],
+    ['정지된 사용자', apiError(400, 'user_banned')],
     ['만료 JWT', Object.assign(new Error('JWT has expired'), { name: 'AuthInvalidJwtError', status: 400 })],
     ['오류 없음', null],
     ['오류 없음(undefined)', undefined],

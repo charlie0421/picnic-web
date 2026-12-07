@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { useAuth } from '@/lib/supabase/auth-provider';
+import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
 
 function runWhenIdle(callback: () => void) {
   if (typeof window === 'undefined') return;
@@ -19,8 +20,13 @@ export default function FirebaseMessagingInitializer() {
 
   // 필수 약관 동의 전에는 알림 권한을 묻지 않고 토큰도 등록하지 않는다(PICNIC-3353, D12).
   // 프로필은 /api/user/profile 이 200 일 때만 로드되고, 그 경로는 동의 전 회원에게 403 이다.
+  // 개발 환경 가짜 프로필은 같은 id 라도 증거가 아니므로 확인 기록으로 판정한다.
+  // 저장소는 프로필을 넣기 전에 기록하므로 프로필이 들어온 렌더에서 기록이 이미 있다.
   const { user, userProfile } = useAuth();
-  const memberId = user && userProfile && userProfile.id === user.id ? user.id : null;
+  const memberId =
+    user && userProfile && userProfile.id === user.id && getConfirmedProfileUserId() === user.id
+      ? user.id
+      : null;
 
   useEffect(() => {
     if (!shouldInitializeMessaging || !memberId) {
