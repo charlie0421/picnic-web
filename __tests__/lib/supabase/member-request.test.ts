@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal) =>
   (await import('../../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
 
-import { createMemberRequestDeadline, openMemberRequest } from '@/lib/supabase/member-request';
+import { createMemberRequestDeadline, openMemberRequest, untilAborted } from '@/lib/supabase/member-request';
 import { activeWatches } from '../../helpers/profile-confirmation-watches';
 import {
   clearProfileConfirmation,
@@ -113,6 +113,51 @@ describe('openMemberRequest', () => {
     expect(getConfirmedProfileUserId()).toBe(U1);
   });
 
+  it('(5) 세션 읽기가 끝나지 않아도 바깥 신호가 중단되면 답을 기다리지 않고 바로 null 이다', async () => {
+    markProfileConfirmed(U1);
+    const outer = new AbortController();
+    const client = clientWith(() => new Promise(() => {}));
+    let outcome: unknown = 'pending';
+    void openMemberRequest(client, U1, { outer: outer.signal }).then((value) => { outcome = value; });
+    await Promise.resolve();
+    expect(activeWatches.count).toBe(1);
+    outer.abort();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    expect(outcome).toBeNull();
+    expect(activeWatches.count).toBe(0);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+  });
+
+  it('(5) 세션 읽기가 끝나지 않아도 기록을 잃으면 답을 기다리지 않고 바로 null 이다', async () => {
+    markProfileConfirmed(U1);
+    const client = clientWith(() => new Promise(() => {}));
+    let outcome: unknown = 'pending';
+    void openMemberRequest(client, U1).then((value) => { outcome = value; });
+    await Promise.resolve();
+    clearProfileConfirmation();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    expect(outcome).toBeNull();
+    expect(activeWatches.count).toBe(0);
+  });
+
+  it('(6) 세션 읽기가 동기로 던져도 null 이고 감시를 남기지 않는다', async () => {
+    markProfileConfirmed(U1);
+    const client = { auth: { getSession: vi.fn(() => { throw new Error('sync'); }) } };
+    await expect(openMemberRequest(client as never, U1)).resolves.toBeNull();
+    expect(getConfirmedProfileUserId()).toBe(U1);
+    expect(activeWatches.count).toBe(0);
+  });
+
+  it('race: 요청 신호가 중단되면 SDK 의 답을 기다리지 않고 AbortError 로 끝난다', async () => {
+    markProfileConfirmed(U1);
+    const client = clientWith(async () => ({ data: { session: sessionOf(U1) } }));
+    const request = await openMemberRequest(client, U1);
+    const raced = request!.race(new Promise(() => {}));
+    clearProfileConfirmation();
+    await expect(raced).rejects.toMatchObject({ name: 'AbortError' });
+    request!.close();
+  });
+
   it('요청을 연 뒤 바깥 신호가 중단되면 요청 신호도 중단되고 감시를 멈춘다. 반대로 요청은 바깥을 중단하지 않는다', async () => {
     markProfileConfirmed(U1);
     const outer = new AbortController();
@@ -164,6 +209,63 @@ describe('openMemberRequest', () => {
     expect(getConfirmedProfileUserId()).toBeNull();
     expect(getProfileConfirmationEpoch()).toBe(epoch + 1);
     expect(await watcherCount()).toBe(0);
+  });
+});
+
+describe('untilAborted', () => {
+  it('신호가 중단되지 않으면 work 의 값으로 끝나고 리스너를 뗀다', async () => {
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    await expect(untilAborted(Promise.resolve(7), controller.signal)).resolves.toBe(7);
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('신호가 중단되지 않으면 work 의 거절을 그대로 돌려준다', async () => {
+    const controller = new AbortController();
+    const failure = new Error('boom');
+    await expect(untilAborted(Promise.reject(failure), controller.signal)).rejects.toBe(failure);
+  });
+
+  it('이미 중단된 신호면 바로 AbortError 로 끝난다', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(untilAborted(new Promise(() => {}), controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('나중에 중단되면 그때 AbortError 로 끝난다', async () => {
+    const controller = new AbortController();
+    let outcome: unknown = 'pending';
+    untilAborted(new Promise(() => {}), controller.signal).catch((error) => { outcome = error; });
+    await Promise.resolve();
+    expect(outcome).toBe('pending');
+    controller.abort();
+    await Promise.resolve();
+    expect(outcome).toMatchObject({ name: 'AbortError' });
+  });
+
+  it('중단 뒤에 온 work 의 값·거절은 버리고, 처리되지 않은 거절도 남기지 않는다', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const late = new AbortController();
+      let fail: (error: unknown) => void = () => {};
+      const work = new Promise((_resolve, reject) => { fail = reject; });
+      const raced = untilAborted(work, late.signal);
+      late.abort();
+      await expect(raced).rejects.toMatchObject({ name: 'AbortError' });
+      fail(new Error('late'));
+
+      const early = new AbortController();
+      early.abort();
+      let failEarly: (error: unknown) => void = () => {};
+      const earlyWork = new Promise((_resolve, reject) => { failEarly = reject; });
+      await expect(untilAborted(earlyWork, early.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      failEarly(new Error('late'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 });
 

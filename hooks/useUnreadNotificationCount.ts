@@ -50,10 +50,13 @@ export function useUnreadNotificationCount(userId: string | null): number {
       }
       let count: number | null = null;
       try {
-        count = await NotificationInboxService.getUnreadCount(userId, {
-          signal: member.signal,
-          authorization: member.authorization,
-        });
+        // SDK 가 세션을 기다리는 동안에도 신호가 중단되면 바로 끝낸다. 중단된 차례가 다음 차례를 막지 않는다.
+        count = await member.race(
+          NotificationInboxService.getUnreadCount(userId, {
+            signal: member.signal,
+            authorization: member.authorization,
+          }),
+        );
       } catch (error) {
         if (!member.signal.aborted) console.error('읽지 않은 알림 개수 조회 실패:', error);
       } finally {

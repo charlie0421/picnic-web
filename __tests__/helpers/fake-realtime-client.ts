@@ -116,9 +116,13 @@ export function createFakeRealtimeClient(options: {
   return { client, state, channels, open, beginClose, finishClose, setAuth };
 }
 
-/** sub 를 담은 서명 없는 JWT 모양의 토큰. 토큰의 회원을 읽는 대조를 시험할 때 쓴다. */
-export function fakeJwt(sub: string, version = 1): string {
+/**
+ * sub 를 담은 서명 없는 JWT 모양의 토큰. 토큰의 회원을 읽는 대조를 시험할 때 쓴다.
+ * iat 를 주면 발급 시각(초)으로 싣는다. 같은 회원의 새 토큰인지 비교하는 시험에 쓴다.
+ */
+export function fakeJwt(sub: string, version = 1, iat?: number): string {
   const encode = (value: object) =>
     btoa(JSON.stringify(value)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
-  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub, v: version })}.sig`;
+  const claims = iat === undefined ? { sub, v: version } : { sub, v: version, iat };
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode(claims)}.sig`;
 }

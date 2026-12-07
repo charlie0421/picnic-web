@@ -279,15 +279,19 @@ export function useVotePolling({
         }
         let userVoteResult: { data: VotePickRow[] | null; error: unknown };
         try {
-          userVoteResult = await supabase
-            .from('vote_pick')
-            .select('vote_item_id, amount, created_at')
-            .eq('vote_id', vote.id)
-            .eq('user_id', currentUser.id)
-            .order('created_at', { ascending: false })
-            .abortSignal(member.signal)
-            .setHeader('Authorization', member.authorization)
-            .returns<VotePickRow[]>();
+          // SDK 가 세션을 기다리는 동안에도 신호가 중단되면 바로 이어 간다. 기록을 잃었으면 아래에서 성공으로,
+          // 폴링 요청의 중단(시간 초과·숨김·새 요청)이면 바깥 catch 가 실패나 중단으로 센다.
+          userVoteResult = await member.race(
+            supabase
+              .from('vote_pick')
+              .select('vote_item_id, amount, created_at')
+              .eq('vote_id', vote.id)
+              .eq('user_id', currentUser.id)
+              .order('created_at', { ascending: false })
+              .abortSignal(member.signal)
+              .setHeader('Authorization', member.authorization)
+              .returns<VotePickRow[]>(),
+          );
         } catch (error) {
           // 기록을 잃어 멈춘 개인 기록 읽기는 실패가 아니다.
           if (member.lost()) return isMountedRef.current ? 'success' : 'aborted';
@@ -334,6 +338,9 @@ export function useVotePolling({
   // Polling lifecycle effect
   React.useEffect(() => {
     let cancelled = false;
+    // 마감 새로고침이 진행 중이면 새로 예약하지 않는다. 그 새로고침이 끊은 폴링 차례가 끝나며
+    // 또 예약하면, 두 새로고침이 서로를 끊으며 요청을 끝없이 보낸다.
+    let finalRefreshRunning = false;
     const baseIntervalMs = Math.max(
       1000,
       Number(pollingInterval) || DEFAULT_VOTE_POLLING_INTERVAL_MS,
@@ -389,7 +396,13 @@ export function useVotePolling({
       clearPollingTimer();
       clearDeadlineTimer();
       clearFinalRefreshTimer();
-      const result = await updateVoteDataPolling({ useSharedCache: true });
+      finalRefreshRunning = true;
+      let result: PollRequestResult;
+      try {
+        result = await updateVoteDataPolling({ useSharedCache: true });
+      } finally {
+        finalRefreshRunning = false;
+      }
       if (cancelled) return;
 
       if (result === 'success') {
@@ -415,6 +428,7 @@ export function useVotePolling({
       clearFinalRefreshTimer();
       if (
         cancelled ||
+        finalRefreshRunning ||
         stopAt === null ||
         finalRefreshDoneRef.current ||
         finalRefreshSkippedRef.current ||

@@ -365,6 +365,37 @@ describe('useUnreadNotificationCount', () => {
       expect(activeWatches.count).toBe(0);
     });
 
+    // SDK 의 세션 await 는 신호로 끝나지 않는다. 중단된 차례가 그 답을 기다리면 다음 차례(포커스)를 막는다.
+    it('a count whose session read never ends does not block the next count once it is aborted', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.getSession.mockImplementationOnce(() => new Promise(() => {}));
+      await open();
+      expect(mocks.count).not.toHaveBeenCalled();
+      await pass(1_000);
+      clearProfileConfirmation();
+      await pass(0);
+      markProfileConfirmed('user-1');
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(mocks.count).toHaveBeenCalledTimes(1);
+      expect(error).not.toHaveBeenCalled();
+      expect(activeWatches.count).toBe(0);
+    });
+
+    it('a count that never answers does not block the next count once it is aborted, and logs nothing', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.count.mockImplementationOnce(() => new Promise<number>(() => {}));
+      const { result } = await open();
+      expect(mocks.count).toHaveBeenCalledTimes(1);
+      await pass(1_000);
+      clearProfileConfirmation();
+      await pass(0);
+      markProfileConfirmed('user-1');
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(mocks.count).toHaveBeenCalledTimes(2);
+      expect(result.current).toBe(3);
+      expect(error).not.toHaveBeenCalled();
+    });
+
     it('keeps no watch when the tab hides while the session read never ends (m1)', async () => {
       mocks.getSession.mockImplementation(() => new Promise(() => {}));
       await open();

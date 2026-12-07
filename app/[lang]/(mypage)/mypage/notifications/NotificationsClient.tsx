@@ -108,13 +108,16 @@ export default function NotificationsClient({
         // 확인한 회원의 세션 토큰으로만 읽는다. 기록을 잃으면 곧바로 중단하고 답을 버린다.
         member = await openMemberRequest(supabase, memberId, { outer: mine.controller.signal });
         if (!member) return;
-        const items = await NotificationInboxService.fetchNotifications({
-          from: startFrom,
-          limit,
-          userId: memberId,
-          signal: member.signal,
-          authorization: member.authorization,
-        });
+        // SDK 가 세션을 기다리는 동안에도 신호가 중단되면 바로 끝낸다. 중단은 오류로 남기지 않는다.
+        const items = await member.race(
+          NotificationInboxService.fetchNotifications({
+            from: startFrom,
+            limit,
+            userId: memberId,
+            signal: member.signal,
+            authorization: member.authorization,
+          }),
+        );
         if (inFlightRef.current !== mine || member.signal.aborted) return;
         if (getConfirmedProfileUserId() !== memberId) return;
 
@@ -198,12 +201,18 @@ export default function NotificationsClient({
         return;
       }
 
+      // SDK 가 세션을 기다리는 동안에도 상한이나 기록 손실로 신호가 중단되면 바로 돌아간다.
+      // 이 함수는 던지지 않는다. 알림을 눌러 이동하는 흐름이 읽음 처리 때문에 멈추지 않게 한다.
       let success = false;
       try {
-        success = await NotificationInboxService.markAsRead(notification.id, {
-          signal: member.signal,
-          authorization: member.authorization,
-        });
+        success = await member.race(
+          NotificationInboxService.markAsRead(notification.id, {
+            signal: member.signal,
+            authorization: member.authorization,
+          }),
+        );
+      } catch (error) {
+        if (!member.signal.aborted) console.error('알림 읽음 처리 중 오류:', error);
       } finally {
         member.close();
         deadline.clear();

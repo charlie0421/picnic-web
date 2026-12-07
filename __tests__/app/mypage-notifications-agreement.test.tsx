@@ -23,6 +23,13 @@ const gaps: (() => void)[] = [];
 let holdGap = false;
 // 정해 두면 읽은 행의 user_id 를 이 값으로 돌려준다(필터와 다른 회원의 행).
 let rowOwner: string | null = null;
+// 정해 두면 읽은 행의 action_url 로 돌려준다.
+let rowActionUrl: string | null = null;
+// 참이면 읽음 처리 쓰기가 끝나지 않는다(SDK 가 세션 await 에서 멈춘 경우).
+let hangWrites = false;
+// 참이면 개인 알림 목록 읽기가 끝나지 않는다(SDK 가 세션 await 에서 멈춘 경우).
+let hangReads = false;
+const routerPush = vi.fn();
 const getUser = vi.fn(async () => ({ data: { user: { id: 'user-b' } } }));
 // 요청은 확인한 회원의 세션 토큰으로 고정한다(lib/supabase/member-request.ts). 기본 세션은 기록의 회원이다.
 let sessionUser: () => string | null = () => null;
@@ -37,7 +44,7 @@ const rowOf = (id: number, userId: string) => ({
   title: { ko: `알림 ${id}` },
   body: { ko: '본문' },
   data: null,
-  action_url: null,
+  action_url: rowActionUrl,
   type: 'default',
   is_read: false,
   created_at: '2026-12-01T00:00:00Z',
@@ -49,6 +56,13 @@ function builder(table: string) {
   const run = async () => {
     if (table === 'user_notifications' && holdGap) {
       await new Promise<void>((resolve) => gaps.push(resolve));
+    }
+    if (table === 'user_notifications' && state.kind === 'update' && hangWrites) {
+      // 신호로도 끝나지 않는다(SDK 의 세션 await 는 신호를 보지 않는다).
+      await new Promise<void>(() => {});
+    }
+    if (table === 'user_notifications' && state.kind === 'select' && hangReads) {
+      await new Promise<void>(() => {});
     }
     if (state.signal?.aborted) {
       // postgrest-js 는 fetch 의 AbortError 를 던지지 않고 error 로 돌려준다.
@@ -78,7 +92,7 @@ vi.mock('@/lib/supabase/client', () => ({
   createBrowserSupabaseClient: () => ({ auth: { getUser, getSession }, from: (table: string) => builder(table) }),
 }));
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: routerPush }),
   usePathname: () => '/ko/mypage/notifications',
 }));
 vi.mock('@/hooks/useTranslations', () => ({ useTranslations: () => ({ t: (key: string) => key }) }));
@@ -119,6 +133,10 @@ beforeEach(() => {
   gaps.length = 0;
   holdGap = false;
   rowOwner = null;
+  rowActionUrl = null;
+  hangWrites = false;
+  hangReads = false;
+  routerPush.mockClear();
   getUser.mockClear();
   getSession.mockClear();
   sessionUser = () => getConfirmedProfileUserId();
@@ -251,6 +269,29 @@ describe('NotificationsClient — 필수 약관 동의(D12)', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  // 같은 회원의 기록이 한 렌더 안에서 지워졌다가 다시 남으면 첫 페이지를 다시 읽지 않는다.
+  // 끝나지 않는 읽기를 기다리면 로딩 상태가 그 요청에 묶여 다음 요청도 막힌다.
+  it('목록 읽기가 끝나지 않는 동안 기록을 잃으면 그 요청을 끝내고 로딩 상태를 푼다', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    hangReads = true;
+    markProfileConfirmed(A);
+    render(<NotificationsClient initialUser={null} translations={translations} />);
+    await flush();
+    expect(screen.getByText(translations.notifications_loading)).toBeTruthy();
+    expect(activeWatches.count).toBe(1);
+
+    act(() => {
+      clearProfileConfirmation(A);
+      markProfileConfirmed(A);
+    });
+    await flush();
+
+    expect(screen.queryByText(translations.notifications_loading)).toBeNull();
+    expect(screen.getByText(translations.notifications_empty)).toBeTruthy();
+    expect(activeWatches.count).toBe(0);
+    expect(error).not.toHaveBeenCalled();
+  });
+
   describe('읽음 처리', () => {
     async function renderList() {
       markProfileConfirmed(A);
@@ -307,6 +348,33 @@ describe('NotificationsClient — 필수 약관 동의(D12)', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(MEMBER_REQUEST_DEADLINE_MS); });
         expect(activeWatches.count).toBe(0);
         expect(userWrites()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // SDK 의 세션 await 는 신호로 끝나지 않는다. 읽음 처리가 그 답을 기다리면 이동이 멈춘다(F-A).
+    it.each([
+      ['세션 읽기가 끝나지 않아도', () => { getSession.mockImplementationOnce(() => new Promise(() => {})); }],
+      ['읽음 처리 쓰기가 끝나지 않아도', () => { hangWrites = true; }],
+    ])('%s 상한이 지나면 알림의 링크로 이동하고 오류를 남기지 않는다', async (_name, hang) => {
+      rowActionUrl = '/ko/vote/9';
+      const item = await renderList();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      hang();
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(item);
+        await act(async () => { await vi.advanceTimersByTimeAsync(MEMBER_REQUEST_DEADLINE_MS - 1); });
+        expect(routerPush).not.toHaveBeenCalled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(routerPush).toHaveBeenCalledTimes(1);
+        expect(routerPush).toHaveBeenCalledWith('/ko/vote/9');
+        expect(activeWatches.count).toBe(0);
+        expect(error).not.toHaveBeenCalled();
+        // 중단한 쓰기는 보내지 않고 목록도 바꾸지 않는다.
+        expect(userWrites()).toEqual([]);
+        expect(screen.getByText('알림 1')).toBeTruthy();
       } finally {
         vi.useRealTimers();
       }

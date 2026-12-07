@@ -125,6 +125,42 @@ describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
     }
   });
 
+  // SDK 의 세션 await 는 신호로 끝나지 않는다. 그 답을 기다리면 쿠키 뒤의 번역·이동이 멈춘다(F-A).
+  it.each([
+    ['세션 읽기가', () => { getSession.mockImplementation(() => new Promise(() => {})); }],
+    ['user_profiles 쓰기가', () => {
+      update.mockImplementationOnce(() => {
+        const hung: Record<string, any> = {
+          abortSignal: () => hung,
+          setHeader: () => hung,
+          then: () => new Promise(() => {}),
+        };
+        return { eq: () => hung };
+      });
+    }],
+  ])('%s 끝나지 않아도 상한이 지나면 언어 변경을 마치고 경고를 남기지 않는다', async (_name, hang) => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+      markProfileConfirmed('user-1');
+      hang();
+      const { result } = renderHook(() => useLocaleRouter());
+      let finished = false;
+      void result.current.changeLocale('ja').then(() => { finished = true; });
+      await act(async () => { await vi.advanceTimersByTimeAsync(MEMBER_REQUEST_DEADLINE_MS - 1); });
+      expect(finished).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(finished).toBe(true);
+      expect(activeWatches.count).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+      expect(document.cookie).toContain('locale=ja');
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 이 mock 은 그 틈을 둔 뒤
   // abortSignal 로 받은 신호가 중단되지 않았을 때만 "보낸다". 중단되면 postgrest-js 처럼 error 로 돌려준다.
   describe('user_profiles 쓰기 전송 틈(SDK 의 세션 await)', () => {

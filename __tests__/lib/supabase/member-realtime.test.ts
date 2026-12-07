@@ -9,6 +9,7 @@ vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal)
   (await import('../../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
 
 import {
+  MEMBER_REALTIME_CONNECT_WAIT_MS,
   MEMBER_REALTIME_MAX_CONNECTS,
   MEMBER_REALTIME_POLL_MS,
   MEMBER_REALTIME_RECONNECT_MS,
@@ -146,12 +147,146 @@ describe('openMemberChannel', () => {
     expect(getConfirmedProfileUserId()).toBeNull();
   });
 
-  it('기록이 없으면 세션도 읽지 않는다', async () => {
+  it('기록이 없으면 세션도 읽지 않고 연결도 하지 않는다. 남는 감시·타이머도 없다', async () => {
     clearProfileConfirmation();
     start();
     await flush();
     expect(fake.client.auth.getSession).not.toHaveBeenCalled();
+    expect(fake.client.realtime.connect).not.toHaveBeenCalled();
     expect(fake.client.channel).not.toHaveBeenCalled();
+    expect(activeWatches.count).toBe(0);
+    expect(fake.client.realtime.setAuth).toBe(fake.setAuth);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // 세션은 소켓이 열린 뒤에 읽는다. 기다리기 전에 읽은 토큰으로 JOIN 하거나 소켓을 되돌리지 않는다(F-B).
+  it('소켓이 연결되기 전에는 세션을 읽지 않는다', async () => {
+    const stop = start();
+    await flush();
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS * 4);
+    expect(fake.client.realtime.connect).toHaveBeenCalledTimes(1);
+    expect(fake.client.auth.getSession).not.toHaveBeenCalled();
+
+    fake.open();
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS);
+    expect(fake.client.auth.getSession).toHaveBeenCalledTimes(1);
+    expect(fake.channels).toHaveLength(1);
+    stop();
+  });
+
+  it('연결을 기다리는 사이 같은 회원의 토큰이 갱신되면 새 토큰으로 JOIN 하고, 기다리기 전 토큰으로 setAuth 하지 않는다', async () => {
+    let version = 1;
+    const tokenOf = (id: string, v: number) => fakeJwt(id, v, v * 1000);
+    fake = createFakeRealtimeClient({ sessionUser: () => sessionUser, tokenFor: (id) => tokenOf(id, version) });
+    const stop = start();
+    await flush();
+    expect(fake.client.realtime.connect).toHaveBeenCalledTimes(1);
+
+    // 토큰 갱신. supabase-js 는 TOKEN_REFRESHED 에서 setAuth(새 토큰) 을 부른다.
+    version = 2;
+    await fake.client.realtime.setAuth(tokenOf(U1, 2));
+    fake.open();
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS);
+
+    expect(fake.channels).toHaveLength(1);
+    expect(fake.channels[0].joinedToken).toBe(tokenOf(U1, 2));
+    expect(fake.setAuth).not.toHaveBeenCalledWith(tokenOf(U1, 1));
+    expect(fake.state.token).toBe(tokenOf(U1, 2));
+    stop();
+  });
+
+  it('소켓이 세션보다 새로운 같은 회원의 토큰을 갖고 있으면 옛 토큰으로 setAuth 하지 않고 세션을 다시 읽는다', async () => {
+    const tokenOf = (id: string, v: number) => fakeJwt(id, v, v * 1000);
+    fake = createFakeRealtimeClient({ sessionUser: () => sessionUser, tokenFor: (id) => tokenOf(id, 2) });
+    fake.open();
+    fake.state.token = tokenOf(U1, 2);
+    // 첫 세션 읽기만 갱신 전의 토큰을 준다.
+    fake.client.auth.getSession.mockImplementationOnce(async () => ({
+      data: { session: { user: { id: U1 }, access_token: tokenOf(U1, 1) } },
+    }));
+    const stop = start();
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS * 2);
+
+    expect(fake.setAuth).not.toHaveBeenCalledWith(tokenOf(U1, 1));
+    expect(fake.client.auth.getSession).toHaveBeenCalledTimes(2);
+    expect(fake.channels).toHaveLength(1);
+    expect(fake.channels[0].joinedToken).toBe(tokenOf(U1, 2));
+    stop();
+  });
+
+  it('소켓 토큰이 같은 회원의 더 오래된 토큰이면 세션 토큰으로 맞춘 뒤 구독한다', async () => {
+    const tokenOf = (id: string, v: number) => fakeJwt(id, v, v * 1000);
+    fake = createFakeRealtimeClient({ sessionUser: () => sessionUser, tokenFor: (id) => tokenOf(id, 2) });
+    fake.open();
+    fake.state.token = tokenOf(U1, 1);
+    const stop = start();
+    await flush();
+    expect(fake.setAuth).toHaveBeenCalledWith(tokenOf(U1, 2));
+    expect(fake.channels[0].joinedToken).toBe(tokenOf(U1, 2));
+    stop();
+  });
+
+  it('소켓 토큰이 다른 회원의 토큰이면 iat 가 더 커도 세션 토큰으로 맞춘 뒤 구독한다', async () => {
+    fake = createFakeRealtimeClient({ sessionUser: () => sessionUser, tokenFor: (id) => fakeJwt(id, 1, 1000) });
+    fake.open();
+    fake.state.token = fakeJwt('user-2', 1, 5000);
+    const stop = start();
+    await flush();
+    expect(fake.setAuth).toHaveBeenCalledWith(fakeJwt(U1, 1, 1000));
+    expect(fake.client.auth.getSession).toHaveBeenCalledTimes(1);
+    expect(fake.channels).toHaveLength(1);
+    expect(fake.channels[0].joinedToken).toBe(fakeJwt(U1, 1, 1000));
+    stop();
+  });
+
+  // run() 이 끝났는지는 밖에서 볼 수 없다. 여기서는 정리 뒤 남는 자원만 본다.
+  it('세션을 읽는 사이 정리하면 감시·setAuth 감싸기·타이머를 남기지 않고 구독하지 않는다', async () => {
+    fake.open();
+    fake.client.auth.getSession.mockImplementation(() => new Promise(() => {}));
+    const stop = start();
+    await flush();
+    expect(fake.client.auth.getSession).toHaveBeenCalledTimes(1);
+    stop();
+    await flush();
+    expect(activeWatches.count).toBe(0);
+    expect(fake.client.realtime.setAuth).toBe(fake.setAuth);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fake.client.channel).not.toHaveBeenCalled();
+  });
+
+  // 연결을 기다리는 데 상한을 둔다. 상한이 지나면 감시·토큰 감싸기·타이머를 모두 놓는다(F-C).
+  it('정한 시간 안에 연결되지 않으면 멈추고 감시·setAuth 감싸기·타이머를 남기지 않는다. 그 뒤 연결돼도 구독하지 않는다', async () => {
+    fake.client.realtime.connect.mockImplementation(() => {});
+    start();
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_CONNECT_WAIT_MS - 1);
+    expect(activeWatches.count).toBe(1);
+    expect(fake.client.realtime.setAuth).not.toBe(fake.setAuth);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(activeWatches.count).toBe(0);
+    expect(fake.client.realtime.setAuth).toBe(fake.setAuth);
+    expect(vi.getTimerCount()).toBe(0);
+
+    fake.open();
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS * 4);
+    expect(fake.client.channel).not.toHaveBeenCalled();
+    expect(fake.client.auth.getSession).not.toHaveBeenCalled();
+  });
+
+  it('구독한 뒤에는 연결 대기 상한이 아무것도 하지 않는다', async () => {
+    fake.open();
+    const stop = start();
+    await flush();
+    const [channel] = fake.channels;
+    // 구독하면 상한 타이머를 곧바로 지운다.
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_CONNECT_WAIT_MS * 2);
+    expect(fake.client.removeChannel).not.toHaveBeenCalled();
+    expect(channel.state).toBe('joined');
+    expect(activeWatches.count).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    stop();
+    expect(activeWatches.count).toBe(0);
   });
 
   it('토큰을 맞추지 못하면 몇 번만 다시 해 보고 구독하지 않는다', async () => {
@@ -218,12 +353,20 @@ describe('openMemberChannel', () => {
     stop();
   });
 
-  it('닫힌 채로 남는 소켓에는 connect 를 정한 횟수까지만 부른다', async () => {
+  // 간격만 두면 네 번째 connect 는 연결 대기 상한과 같은 때라 상한이 먼저 멈춘다. 횟수 제한만 보려고
+  // 시계를 뒤로 돌려 간격이 지난 것으로 보이게 한다(그때는 간격을 기다리지 않고 다시 부른다).
+  it('닫힌 채로 남는 소켓에는 시계가 뒤로 가도 connect 를 정한 횟수까지만 부른다', async () => {
+    vi.setSystemTime(new Date('2026-12-08T10:00:00Z'));
     fake.client.realtime.connect.mockImplementation(() => {});
     const stop = start();
-    await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_RECONNECT_MS * (MEMBER_REALTIME_MAX_CONNECTS + 3));
+    await flush();
+    for (let hour = 1; hour <= MEMBER_REALTIME_MAX_CONNECTS + 3; hour += 1) {
+      vi.setSystemTime(new Date(Date.parse('2026-12-08T10:00:00Z') - hour * 3_600_000));
+      await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS * 2);
+    }
     expect(fake.client.realtime.connect).toHaveBeenCalledTimes(MEMBER_REALTIME_MAX_CONNECTS);
-    expect(fake.client.auth.getSession).toHaveBeenCalledTimes(1);
+    // 세션은 연결된 뒤에만 읽는다.
+    expect(fake.client.auth.getSession).not.toHaveBeenCalled();
     expect(fake.client.channel).not.toHaveBeenCalled();
     stop();
   });
@@ -275,7 +418,8 @@ describe('openMemberChannel', () => {
     const stop = start();
     await vi.advanceTimersByTimeAsync(MEMBER_REALTIME_POLL_MS * 40);
     expect(fake.client.realtime.connect).toHaveBeenCalledTimes(1);
-    expect(fake.client.auth.getSession).toHaveBeenCalledTimes(1);
+    // 세션은 연결된 뒤에만 읽는다.
+    expect(fake.client.auth.getSession).not.toHaveBeenCalled();
     expect(fake.client.channel).not.toHaveBeenCalled();
 
     fake.open();

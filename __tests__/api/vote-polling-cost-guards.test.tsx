@@ -362,6 +362,31 @@ describe('useVotePolling cost guards', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('does not start a chain of final refreshes when a slow poll is still running at the final-refresh time', async () => {
+    vi.setSystemTime(new Date('2026-09-26T00:00:00.000Z'));
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    vi.mocked(fetch).mockImplementation(abortablePendingResponse);
+    renderPolling({ vote: { ...baseVote, stop_at: '2026-09-26T00:00:01.500Z' } });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_600);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
   it('aborts a hung iteration after ten seconds, counts the failure, and backs off', async () => {
     vi.mocked(fetch).mockImplementation(abortablePendingResponse);
     const { result } = renderPolling();
@@ -565,6 +590,73 @@ describe('useVotePolling cost guards', () => {
         expect(outcome).toBe('failed');
         expect(supabaseMocks.from).not.toHaveBeenCalled();
         expect(result.current.pollingErrorCount).toBe(1);
+      });
+
+      // SDK 의 세션 await 는 신호로 끝나지 않는다. 그 답을 기다리면 다음 공개 폴링이 멈춘다(F-A).
+      it('공개 요청이 성공한 뒤 세션 읽기가 끝나지 않아도 시간 초과면 차례를 끝내고 다음 공개 폴링을 한다', async () => {
+        supabaseMocks.authGetSession.mockImplementation(() => new Promise(() => {}));
+        const { result } = renderPolling();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(fetch).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(result.current.pollingErrorCount).toBe(1);
+        expect(activeWatches.count).toBe(0);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(supabaseMocks.from).not.toHaveBeenCalled();
+      });
+
+      // 폴링 차례가 세션을 기다리는 동안 마감 새로고침이 시작되면, 그 차례가 끝나며 새로고침을 또 예약해
+      // 두 새로고침이 서로를 끊는 고리가 생겼다. 진행 중인 마감 새로고침이 있으면 새로 예약하지 않는다.
+      it('세션 읽기가 끝나지 않는 폴링 차례 중에 마감 새로고침이 시작되어도 요청 수가 늘지 않는다', async () => {
+        supabaseMocks.authGetSession.mockImplementation(() => new Promise(() => {}));
+        vi.setSystemTime(new Date('2026-09-26T00:00:00.000Z'));
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        renderPolling({ vote: { ...baseVote, stop_at: '2026-09-26T00:00:01.500Z' } });
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(fetch).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(8_600); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        expect(fetch).toHaveBeenCalledTimes(2);
+
+        // 마감 새로고침은 시간 초과 뒤 1초·2초 간격으로 두 번만 다시 한다.
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(fetch).toHaveBeenCalledTimes(4);
+        expect(activeWatches.count).toBe(0);
+      });
+
+      it('vote_pick 읽기가 신호에도 끝나지 않으면 시간 초과에 차례를 끝내고 다음 공개 폴링을 한다', async () => {
+        supabaseMocks.votePickReturns.mockImplementation(() => new Promise(() => {}));
+        const { result } = renderPolling();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(supabaseMocks.votePickReturns).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(result.current.pollingErrorCount).toBe(1);
+        expect(activeWatches.count).toBe(0);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      });
+
+      it('vote_pick 읽기가 끝나지 않는 동안 기록을 잃으면 이번 차례는 성공이고 다음 공개 폴링을 한다', async () => {
+        supabaseMocks.votePickReturns.mockImplementation(() => new Promise(() => {}));
+        const { result } = renderPolling();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(supabaseMocks.votePickReturns).toHaveBeenCalledTimes(1);
+
+        act(() => { clearProfileConfirmation('user-1'); });
+        await flushAsyncWork();
+        expect(result.current.pollingErrorCount).toBe(0);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(result.current.pollingErrorCount).toBe(0);
       });
 
       it('개인 기록 읽기 중 숨김으로 끊기면 이번 차례는 중단이다(성공이 아니다)', async () => {

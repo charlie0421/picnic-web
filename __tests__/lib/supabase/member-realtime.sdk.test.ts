@@ -67,6 +67,8 @@ class FakeWebSocket {
 }
 
 let sessionUser: string | null = U1;
+// 세션 토큰. 갱신을 시험할 때 바꾼다.
+let tokenOf = (id: string) => fakeJwt(id);
 let realtime: RealtimeClient;
 
 function makeClient() {
@@ -75,12 +77,12 @@ function makeClient() {
     params: { apikey: 'anon-key' },
     heartbeatIntervalMs: HEARTBEAT_MS,
     // supabase-js 의 _getAccessToken 처럼 지금 세션(쿠키)의 토큰을, 없으면 익명 키를 준다.
-    accessToken: async () => (sessionUser ? fakeJwt(sessionUser) : 'anon-key'),
+    accessToken: async () => (sessionUser ? tokenOf(sessionUser) : 'anon-key'),
   });
   return {
     auth: {
       getSession: async () => ({
-        data: { session: sessionUser ? { user: { id: sessionUser }, access_token: fakeJwt(sessionUser) } : null },
+        data: { session: sessionUser ? { user: { id: sessionUser }, access_token: tokenOf(sessionUser) } : null },
       }),
     },
     realtime,
@@ -114,6 +116,7 @@ beforeEach(() => {
   FakeWebSocket.instances = [];
   FakeWebSocket.deferClose = false;
   sessionUser = U1;
+  tokenOf = (id: string) => fakeJwt(id);
   clearProfileConfirmation();
   markProfileConfirmed(U1);
 });
@@ -169,6 +172,32 @@ describe('openMemberChannel — 실제 RealtimeClient', () => {
     const join = socket().frames.find((frame) => frame.topic === topic && frame.event === 'phx_join');
     expect(join?.payload.access_token).toBe(fakeJwt(U1));
     stopSecond();
+  });
+
+  // 세션은 소켓이 열린 뒤에 읽는다. 기다리기 전 토큰으로 JOIN 하거나 소켓 토큰을 되돌리지 않는다(F-B).
+  it('연결하는 사이 세션 토큰이 갱신되면 phx_join 은 새 토큰을 싣고, 연결 뒤 옛 토큰을 싣는 프레임이 없다', async () => {
+    let version = 1;
+    tokenOf = (id: string) => fakeJwt(id, version, version * 1000);
+    const oldToken = fakeJwt(U1, 1, 1000);
+    const newToken = fakeJwt(U1, 2, 2000);
+    const client = makeClient();
+    const stop = openMemberChannel(client as any, { userId: U1, topic: 'qna_thread_list', bind: (channel) => channel });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(realtime.isConnecting()).toBe(true);
+
+    // 토큰 갱신. supabase-js 는 TOKEN_REFRESHED 에서 realtime.setAuth(새 토큰) 을 부른다.
+    version = 2;
+    await realtime.setAuth(newToken);
+    socket().open();
+    await vi.advanceTimersByTimeAsync(300);
+
+    const topic = memberTopic();
+    expect(topic).toMatch(/qna_thread_list:/);
+    const join = socket().frames.find((frame) => frame.topic === topic && frame.event === 'phx_join');
+    expect(join?.payload.access_token).toBe(newToken);
+    expect(socket().frames.filter((frame) => frame.payload?.access_token === oldToken)).toEqual([]);
+    expect(realtime.accessTokenValue).toBe(newToken);
+    stop();
   });
 
   it('같은 회원의 새 토큰은 회원 채널에 보낸다', async () => {

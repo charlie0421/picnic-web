@@ -209,12 +209,16 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
                 deadline = createMemberRequestDeadline();
                 member = await openMemberRequest(supabase, user.id, { outer: deadline.signal });
                 if (member) {
-                  const { error } = await (supabase as any)
-                    .from('user_profiles')
-                    .update({ language: normalizedLanguage })
-                    .eq('id', user.id)
-                    .abortSignal(member.signal)
-                    .setHeader('Authorization', member.authorization);
+                  // SDK 가 세션을 기다리는 동안에도 상한이나 기록 손실로 신호가 중단되면 바로 이어 간다.
+                  // 중단은 아래 catch 에서 경고 없이 넘긴다.
+                  const { error } = await member.race<{ error: unknown }>(
+                    (supabase as any)
+                      .from('user_profiles')
+                      .update({ language: normalizedLanguage })
+                      .eq('id', user.id)
+                      .abortSignal(member.signal)
+                      .setHeader('Authorization', member.authorization),
+                  );
 
                   if (error && !member.signal.aborted) {
                     console.warn('Failed to update user_profiles.language (device detection):', error);

@@ -276,6 +276,31 @@ describe('first-visit preference persistence and idle cleanup', () => {
     expect(fromTable).not.toHaveBeenCalled();
     view.unmount();
   });
+  // SDK 의 세션 await 는 신호로 끝나지 않는다. 그 답을 기다리면 언어 결정이 끝나지 않는다(F-A).
+  it.each([
+    ['the session read', () => { getSession.mockImplementation(() => new Promise(() => {})); }],
+    ['the user_profiles write', () => {
+      updateProfile.mockImplementationOnce(() => {
+        const hung: Record<string, any> = { abortSignal: () => hung, setHeader: () => hung, then: () => new Promise(() => {}) };
+        return { eq: vi.fn(() => hung) } as any;
+      });
+    }],
+  ])('settles the language decision at the deadline when %s never settles, without a warning', async (_name, hang) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    markProfileConfirmed('synthetic-user');
+    hang();
+    const view=render(<LanguageSyncProvider initialLanguage="en">child</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(setLanguageReady).not.toHaveBeenCalledWith(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(MEMBER_REQUEST_DEADLINE_MS); });
+    expect(setLanguageReady).toHaveBeenLastCalledWith(true);
+    expect(activeWatches.count).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+    expect(document.cookie).toContain('locale=ko');
+    view.unmount();
+  });
   it.each(['en','ko'])('preserves the no-op when %s matches both initial and settled language', async language => {
     currentLanguage=language; vi.spyOn(window.navigator,'language','get').mockReturnValue(language);
     getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});

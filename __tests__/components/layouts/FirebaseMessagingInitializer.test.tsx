@@ -326,6 +326,31 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
       warn.mockRestore();
     });
 
+    // SDK 의 세션 await 는 신호로 끝나지 않는다. 등록이 그 답을 기다리면 정리 뒤에도 끝나지 않는다(F-A).
+    it('끝나지 않는 등록도 효과를 정리하면 답을 기다리지 않고 끝난다. 경고도 onMessage 도 없다', async () => {
+      let idle: (() => unknown) | null = null;
+      vi.stubGlobal('requestIdleCallback', (callback: () => unknown) => { idle = callback; return 1; });
+      invoke.mockImplementationOnce(() => new Promise(() => {}));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      markProfileConfirmed('user-1');
+      auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+      const view = render(<FirebaseMessagingInitializer />);
+      expect(idle).not.toBeNull();
+      let finished = false;
+      void Promise.resolve(idle!()).then(() => { finished = true; });
+      await settle();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(finished).toBe(false);
+
+      view.unmount();
+      await settle();
+      expect(finished).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(activeWatches.count).toBe(0);
+      warn.mockRestore();
+    });
+
     it('기록이 계속 있으면 확인한 세션의 토큰으로 한 번 보낸다', async () => {
       invoke.mockImplementationOnce(sdkLikeInvoke);
       await renderUntilInvoke();

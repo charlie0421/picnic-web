@@ -104,11 +104,14 @@ export default function FirebaseMessagingInitializer() {
         const member = await openMemberRequest(supabase, memberId, { outer: controller.signal });
         if (!member) return;
         try {
-          await supabase.functions.invoke('register-push-token', {
-            body: { platform: 'web', token },
-            headers: { Authorization: member.authorization },
-            signal: member.signal,
-          });
+          // SDK 가 세션을 기다리는 동안에도 기록을 잃거나 정리돼 신호가 중단되면 바로 끝낸다.
+          await member.race(
+            supabase.functions.invoke('register-push-token', {
+              body: { platform: 'web', token },
+              headers: { Authorization: member.authorization },
+              signal: member.signal,
+            }),
+          );
         } catch (error) {
           // 기록을 잃거나 정리돼 중단된 등록은 실패가 아니다.
           if (!member.signal.aborted) console.warn('[FCM] token register failed', error);

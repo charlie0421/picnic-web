@@ -140,12 +140,16 @@ export function useLocaleRouter(): LocaleRouterReturn {
         // 확인한 회원의 세션 토큰으로만 쓴다. 기록을 잃으면 곧바로 중단한다. 쿠키·번역·이동은 그대로 한다.
         member = await openMemberRequest(supabase, user.id, { outer: deadline.signal });
         if (member) {
-          const { error } = await (supabase as any)
-            .from('user_profiles')
-            .update({ language: normalizedLanguage })
-            .eq('id', user.id)
-            .abortSignal(member.signal)
-            .setHeader('Authorization', member.authorization);
+          // SDK 가 세션을 기다리는 동안에도 상한이나 기록 손실로 신호가 중단되면 바로 이어 간다.
+          // 중단은 아래 catch 에서 경고 없이 넘긴다.
+          const { error } = await member.race<{ error: unknown }>(
+            (supabase as any)
+              .from('user_profiles')
+              .update({ language: normalizedLanguage })
+              .eq('id', user.id)
+              .abortSignal(member.signal)
+              .setHeader('Authorization', member.authorization),
+          );
 
           if (!member.signal.aborted) {
             if (error) {

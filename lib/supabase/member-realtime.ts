@@ -9,7 +9,13 @@
  *  - 기록이 그 회원을 가리키고, 세션의 사용자가 그 회원이다(openMemberRequest).
  *  - 소켓이 이미 연결돼 있다. subscribe() 가 JOIN 을 버퍼 없이 바로 소켓에 쓴다.
  *  - 소켓의 토큰(accessTokenValue)이 그 세션의 토큰이다. subscribe() 가 이 값을 JOIN 에 싣는다.
- * 기록을 잃거나 정리되면 채널을 지우고, 이 모듈이 연결한 소켓에 남은 채널이 없으면 소켓도 닫는다.
+ * 순서: 먼저 소켓이 연결되기를 기다리고, 연결된 뒤에 JOIN 에 쓸 세션을 읽는다. 기다리는 사이 같은 회원의 토큰이
+ * 갱신될 수 있어, 기다리기 전에 읽은 토큰으로 JOIN 하거나 소켓 토큰을 되돌리지 않는다. 소켓이 이미 같은 회원의
+ * 더 새로운 토큰(iat 가 큰 토큰)을 갖고 있으면 setAuth 하지 않고 세션을 다시 읽는다.
+ * 연결을 기다리는 시간에는 상한(MEMBER_REALTIME_CONNECT_WAIT_MS)을 둔다. 그 안에 구독하지 못하면 멈추고 감시·토큰
+ * 감싸기·타이머를 모두 놓는다. 화면을 다시 열 때까지 실시간 갱신은 없다.
+ * 구독은 수명 내내 기록을 감시한다. 기록을 잃거나 정리되면 채널을 지우고, 이 모듈이 연결한 소켓에 남은 채널이
+ * 없으면 소켓도 닫는다.
  *
  * JOIN 뒤에도 SDK 는 소켓 토큰을 스스로 바꾼다. 하트비트·connect 는 setAuth() → accessToken 콜백(getSession)으로,
  * supabase-js 의 인증 이벤트 처리는 setAuth(token) 으로 새 토큰을 받아 가입한 채널마다 access_token 을 보내고
@@ -24,17 +30,23 @@ import { decodeJwtClaims } from '@/lib/required-agreement/contract';
 import {
   getConfirmedProfileUserId,
   invalidateProfileConfirmation,
+  watchProfileConfirmation,
 } from './auth-store-profile-confirmation';
 import { openMemberRequest, type MemberRequest, type MemberSessionSource } from './member-request';
 
 /** 연결을 기다리며 다시 보는 간격. SDK 는 끊긴 소켓을 스스로 다시 연결한다. */
 export const MEMBER_REALTIME_POLL_MS = 250;
-/** 동기 확인이 실패해 처음부터 다시 하는 최대 횟수. 세션이 바뀌면 그 전에 openMemberRequest 가 끝낸다. */
+/** 연결된 뒤 세션을 읽어 JOIN 을 시도하는 최대 횟수. 세션이 다른 회원이면 그 전에 openMemberRequest 가 끝낸다. */
 export const MEMBER_REALTIME_MAX_ATTEMPTS = 3;
 /** 닫힌 소켓에 connect() 를 다시 부르기까지 두는 간격. 비용의 상한이다(브라우저 클라이언트의 SDK 재연결 간격도 30초다). */
 export const MEMBER_REALTIME_RECONNECT_MS = 30_000;
 /** 한 구독이 connect() 를 부르는 최대 횟수. */
 export const MEMBER_REALTIME_MAX_CONNECTS = 3;
+/**
+ * 구독을 시작한 뒤 채널을 구독하기까지 기다리는 상한. connect() 세 번(30초 간격)과 한 간격을 더한 값이다.
+ * 이 안에 구독하지 못하면 멈춘다. 화면을 다시 열 때까지 실시간 갱신 없이 동작한다.
+ */
+export const MEMBER_REALTIME_CONNECT_WAIT_MS = 90_000;
 
 interface RealtimeSocket {
   accessTokenValue: string | null;
@@ -128,6 +140,19 @@ function holdAuthGuard(realtime: RealtimeSocket): () => void {
   };
 }
 
+function numericIat(token: unknown): number | null {
+  const iat = decodeJwtClaims(token)?.iat;
+  return typeof iat === 'number' && isFinite(iat) ? iat : null;
+}
+
+// 소켓 토큰이 그 회원(sub)의, 세션 토큰보다 늦게 발급된(iat 가 큰) 토큰인지. 그러면 세션 토큰이 낡은 것이다.
+function isNewerTokenOfMember(socketToken: unknown, sessionToken: string, userId: string): boolean {
+  if (decodeJwtClaims(socketToken)?.sub !== userId) return false;
+  const socketIat = numericIat(socketToken);
+  const sessionIat = numericIat(sessionToken);
+  return socketIat !== null && sessionIat !== null && socketIat > sessionIat;
+}
+
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -154,13 +179,22 @@ export function openMemberChannel(supabase: MemberRealtimeClient, options: Membe
   let connects = 0;
   let lastConnectAt = 0;
   let stopped = false;
-  // JOIN 전후로 SDK 가 바꾸는 소켓 토큰을 기록과 대조한다. 멈추면 놓는다.
-  const releaseAuthGuard = holdAuthGuard(realtime);
+  let stopWatch: () => void = () => {};
+  let releaseAuthGuard: () => void = () => {};
+  let connectDeadline: ReturnType<typeof setTimeout> | null = null;
+
+  const clearConnectDeadline = () => {
+    if (connectDeadline === null) return;
+    clearTimeout(connectDeadline);
+    connectDeadline = null;
+  };
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    clearConnectDeadline();
     stopper.abort();
+    stopWatch();
     member?.close();
     member = null;
     if (channel) {
@@ -174,6 +208,18 @@ export function openMemberChannel(supabase: MemberRealtimeClient, options: Membe
     // 채널이 leaving 이 된 뒤에 놓는다. 그 뒤의 토큰 변경은 이 채널에 보내지 않는다.
     releaseAuthGuard();
   };
+
+  // 수명 내내 기록을 감시한다. 기록을 잃으면 지우는 호출 안에서 채널까지 지운다.
+  // 부를 때 이미 그 회원이 아니면 감시가 stop 을 바로 부른다. 그러면 세션도 읽지 않고 연결도 하지 않는다.
+  stopWatch = watchProfileConfirmation(userId, stop);
+  if (stopped) return stop;
+  // JOIN 전후로 SDK 가 바꾸는 소켓 토큰을 기록과 대조한다. 멈추면 놓는다.
+  releaseAuthGuard = holdAuthGuard(realtime);
+  // 연결 대기의 상한. 구독하면 지운다.
+  connectDeadline = setTimeout(() => {
+    connectDeadline = null;
+    if (!channel) stop();
+  }, MEMBER_REALTIME_CONNECT_WAIT_MS);
 
   // 소켓이 완전히 닫혀 있을 때만 connect() 를 부른다. SDK 는 연결 중·닫는 중·연결됨이면 connect() 를 조용히 무시한다.
   // 닫는 중에 부른 것을 한 번으로 세면 닫힌 뒤 아무도 다시 연결하지 않는다(정상 종료 뒤에는 SDK 가 재연결하지 않는다).
@@ -197,31 +243,38 @@ export function openMemberChannel(supabase: MemberRealtimeClient, options: Membe
   };
 
   const run = async () => {
-    for (let attempt = 0; attempt < MEMBER_REALTIME_MAX_ATTEMPTS && !stopper.signal.aborted; attempt += 1) {
+    for (let attempt = 0; attempt < MEMBER_REALTIME_MAX_ATTEMPTS; attempt += 1) {
+      // 1단계: 소켓이 연결되기를 기다린다. 이때는 세션을 읽지 않는다.
+      connectIfClosed();
+      while (!realtime.isConnected()) {
+        await wait(MEMBER_REALTIME_POLL_MS, stopper.signal);
+        if (stopper.signal.aborted) return;
+        connectIfClosed();
+      }
+      if (stopper.signal.aborted) return;
+
+      // 2단계: 연결된 뒤에 JOIN 에 쓸 세션을 읽는다. 멈추면 세션의 답을 기다리지 않고 끝난다.
       const request = await openMemberRequest(supabase, userId, { outer: stopper.signal });
+      if (stopper.signal.aborted) {
+        request?.close();
+        return;
+      }
       if (!request) {
-        // 기록을 잃었거나 세션이 그 회원이 아니다. 세션을 읽지 못한 경우도 구독하지 않는다.
+        // 세션이 그 회원이 아니거나(기록은 openMemberRequest 가 지운다) 세션을 읽지 못했다. 구독하지 않는다.
         stop();
         return;
       }
       member = request;
-      // 기록을 잃으면 지우는 호출 안에서 채널까지 지운다.
-      request.signal.addEventListener('abort', stop);
 
-      connectIfClosed();
-      while (!realtime.isConnected()) {
-        await wait(MEMBER_REALTIME_POLL_MS, request.signal);
-        if (request.signal.aborted) return;
-        connectIfClosed();
-      }
-
-      if (realtime.accessTokenValue !== request.accessToken) {
+      const socketToken = realtime.accessTokenValue;
+      // 소켓이 같은 회원의 더 새로운 토큰을 갖고 있으면 낡은 세션 토큰으로 되돌리지 않는다. 세션을 다시 읽는다.
+      if (socketToken !== request.accessToken && !isNewerTokenOfMember(socketToken, request.accessToken, userId)) {
         try {
           await realtime.setAuth(request.accessToken);
         } catch {
           // 아래 동기 확인이 토큰을 다시 본다.
         }
-        if (request.signal.aborted) return;
+        if (stopper.signal.aborted) return;
       }
 
       // 확인과 JOIN 사이에 다른 일이 끼지 않게 한 동기 단계에서 한다.
@@ -229,14 +282,18 @@ export function openMemberChannel(supabase: MemberRealtimeClient, options: Membe
         channelSeq += 1;
         channel = bind(supabase.channel(`${topic}:${channelSeq}`));
         channel.subscribe();
+        clearConnectDeadline();
+        // 가입한 채널은 수명 감시와 토큰 감싸기가 지킨다. 이번 시도의 요청은 닫는다.
+        request.close();
+        member = null;
         return;
       }
 
-      // 그사이 연결이 끊겼거나 토큰이 바뀌었다. 세션을 다시 읽어 처음부터 한다.
-      request.signal.removeEventListener('abort', stop);
+      // 그사이 연결이 끊겼거나 토큰이 맞지 않는다. 한 간격 뒤 연결부터 다시 확인하고 세션을 다시 읽는다.
       request.close();
       member = null;
       await wait(MEMBER_REALTIME_POLL_MS, stopper.signal);
+      if (stopper.signal.aborted) return;
     }
     // 계속 맞지 않으면 구독 없이 둔다. 화면은 실시간 갱신 없이도 동작한다.
     stop();
