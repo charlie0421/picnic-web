@@ -3,11 +3,24 @@ import { StrictMode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ count: vi.fn() }));
+const mocks = vi.hoisted(() => ({ count: vi.fn(), getSession: vi.fn() }));
 vi.mock('@/lib/data-fetching/client/notification-service', () => ({ NotificationInboxService: { getUnreadCount: mocks.count } }));
+// 요청은 확인한 회원의 세션 토큰으로 고정한다(lib/supabase/member-request.ts).
+vi.mock('@/lib/supabase/client', () => ({ createBrowserSupabaseClient: () => ({ auth: { getSession: mocks.getSession } }) }));
+vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal) =>
+  (await import('../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
 
 import { useUnreadNotificationCount } from '@/hooks/useUnreadNotificationCount';
-import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  markProfileConfirmed,
+} from '@/lib/supabase/auth-store-profile-confirmation';
+import { activeWatches } from '../helpers/profile-confirmation-watches';
+
+type CountRequest = { signal: AbortSignal; authorization: string };
+const sessionOf = (id: string) => ({ data: { session: { user: { id }, access_token: `token-${id}` } } });
+const requestOf = (call: number) => mocks.count.mock.calls[call][1] as CountRequest;
 
 let visibility: DocumentVisibilityState = 'visible';
 const setVisibility = (next: DocumentVisibilityState) => act(async () => { visibility = next; document.dispatchEvent(new Event('visibilitychange')); });
@@ -23,6 +36,8 @@ beforeEach(() => {
   visibility = 'visible';
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
   mocks.count.mockReset().mockResolvedValue(3);
+  // 세션은 기록이 가리키는 회원과 같은 사용자다.
+  mocks.getSession.mockReset().mockImplementation(async () => sessionOf(getConfirmedProfileUserId() ?? 'user-1'));
   // 헤더는 프로필을 확인한 회원만 넘긴다. 확인 기록이 그 회원을 가리키는 상태가 기본이다.
   markProfileConfirmed('user-1');
 });
@@ -126,13 +141,15 @@ describe('useUnreadNotificationCount', () => {
     ['another user is on screen', async (view: Awaited<ReturnType<typeof open>>) => { view.rerender({ id: 'user-2' }); }],
     ['the header is gone', async (view: Awaited<ReturnType<typeof open>>) => { view.unmount(); }],
     ['the next count takes over', async () => { await pass(30_000); }],
-  ])('cancels the request in flight when %s', async (_label, happen) => {
+  ])('cancels the request in flight when %s', async (label, happen) => {
     mocks.count.mockImplementation(() => new Promise<number>(() => {}));
     const view = await open();
-    const signal = mocks.count.mock.calls[0][1] as AbortSignal;
+    const { signal } = requestOf(0);
     expect(signal.aborted).toBe(false);
     await happen(view);
     expect(signal.aborted).toBe(true);
+    // 중단된 요청의 감시는 남지 않는다. 다음 차례가 대신하면 그 차례의 감시 하나만 있다.
+    expect(activeWatches.count).toBe(label === 'the next count takes over' ? 1 : 0);
   });
 
   it('asks on a focus right after a regular count', async () => {
@@ -218,6 +235,8 @@ describe('useUnreadNotificationCount', () => {
     const { result, rerender } = await open('user-1');
     markProfileConfirmed('user-2');
     rerender({ id: 'user-2' });
+    // 새 차례는 세션을 읽은 뒤 요청한다.
+    await pass(0);
     await act(async () => { finish[1](1); });
     await act(async () => { finish[0](99); });
     expect(result.current).toBe(1);
@@ -273,15 +292,18 @@ describe('useUnreadNotificationCount', () => {
   describe('the send gap of the SDK (session await before fetch)', () => {
     const sent: string[] = [];
     let openGap: () => void = () => {};
-    const sdkLikeCount = async (userId: string, signal?: AbortSignal) => {
+    const sentAuthorization: string[] = [];
+    const sdkLikeCount = async (userId: string, request?: CountRequest) => {
       await new Promise<void>((resolve) => { openGap = resolve; });
-      if (signal?.aborted) return 0;
+      if (request?.signal.aborted) return 0;
       sent.push(userId);
+      sentAuthorization.push(request?.authorization ?? '');
       return 8;
     };
 
     beforeEach(() => {
       sent.length = 0;
+      sentAuthorization.length = 0;
       openGap = () => {};
     });
 
@@ -305,9 +327,10 @@ describe('useUnreadNotificationCount', () => {
     it('aborts the request in flight at once when the confirmation is cleared', async () => {
       mocks.count.mockImplementation(() => new Promise<number>(() => {}));
       await open();
-      const signal = mocks.count.mock.calls[0][1] as AbortSignal;
+      const { signal } = requestOf(0);
       clearProfileConfirmation();
       expect(signal.aborted).toBe(true);
+      expect(activeWatches.count).toBe(0);
     });
 
     it('a confirmation that comes back for the same user does not store the answer of the aborted request', async () => {
@@ -320,12 +343,35 @@ describe('useUnreadNotificationCount', () => {
       expect(result.current).toBe(0);
     });
 
-    it('sends once on the normal path', async () => {
+    it('sends once on the normal path, with the pinned token of the confirmed member', async () => {
       mocks.count.mockImplementation(sdkLikeCount);
       const { result } = await open();
       await act(async () => { openGap(); });
       expect(sent).toEqual(['user-1']);
+      expect(sentAuthorization).toEqual(['Bearer token-user-1']);
       expect(result.current).toBe(8);
+      expect(activeWatches.count).toBe(0);
+    });
+
+    it('a session of another user sends nothing and clears the confirmation', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.getSession.mockImplementation(async () => sessionOf('user-2'));
+      mocks.count.mockImplementation(sdkLikeCount);
+      const { result } = await open();
+      expect(mocks.count).not.toHaveBeenCalled();
+      expect(getConfirmedProfileUserId()).toBeNull();
+      expect(result.current).toBe(0);
+      expect(error).not.toHaveBeenCalled();
+      expect(activeWatches.count).toBe(0);
+    });
+
+    it('keeps no watch when the tab hides while the session read never ends (m1)', async () => {
+      mocks.getSession.mockImplementation(() => new Promise(() => {}));
+      await open();
+      expect(activeWatches.count).toBe(1);
+      await setVisibility('hidden');
+      expect(activeWatches.count).toBe(0);
+      expect(mocks.count).not.toHaveBeenCalled();
     });
   });
 

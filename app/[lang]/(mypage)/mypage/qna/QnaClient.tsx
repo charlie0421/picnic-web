@@ -10,9 +10,8 @@ import { useTranslations } from '@/hooks/useTranslations';
 import { useLanguage } from '@/hooks/useLanguage';
 import { useWithdrawalGuard } from '@/hooks/useWithdrawalGuard';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
-import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
-import { watchProfileConfirmation } from '@/lib/supabase/auth-store-profile-confirmation';
+import { openMemberChannel } from '@/lib/supabase/member-realtime';
 
 interface QnaClientProps {
   initialQnaThreads: QnaThread[] | null;
@@ -40,22 +39,12 @@ export default function QnaClient({
   const confirmedUserId = useConfirmedProfileUserId();
   useEffect(() => {
     if (!qnaThreads?.length || !confirmedUserId) return;
-    const supabase = createBrowserSupabaseClient();
-    let channel: RealtimeChannel | null = null;
-    const leave = () => {
-      if (channel) supabase.removeChannel(channel);
-      channel = null;
-    };
-    // 기록을 잃으면 다시 그리기를 기다리지 않고 곧바로 구독을 끝낸다. 이미 잃었으면 구독하지 않는다.
-    let lost = false;
-    const stopWatch = watchProfileConfirmation(confirmedUserId, () => {
-      lost = true;
-      leave();
-    });
-    if (!lost) {
-      channel = supabase
-        .channel('qna_thread_list')
-        .on(
+    // JOIN 은 그 회원의 세션 토큰으로, 연결된 소켓에만 바로 보낸다. 기록을 잃으면 지우는 호출 안에서 구독을 끝낸다.
+    return openMemberChannel(createBrowserSupabaseClient(), {
+      userId: confirmedUserId,
+      topic: 'qna_thread_list',
+      bind: (channel) =>
+        channel.on(
           'postgres_changes',
           {
             event: 'UPDATE',
@@ -75,14 +64,8 @@ export default function QnaClient({
               );
             }
           }
-        )
-        .subscribe();
-    }
-
-    return () => {
-      stopWatch();
-      leave();
-    };
+        ),
+    });
   }, [qnaThreads?.length, confirmedUserId]);
 
   const handleCreateNew = async () => {

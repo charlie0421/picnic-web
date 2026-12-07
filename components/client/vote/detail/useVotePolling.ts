@@ -3,7 +3,7 @@ import { VoteItem } from '@/types/interfaces';
 import { useLanguageStore } from '@/stores/languageStore';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
-import { watchProfileConfirmation } from '@/lib/supabase/auth-store-profile-confirmation';
+import { openMemberRequest } from '@/lib/supabase/member-request';
 import {
   NotificationState,
   POLLING_LOG_THROTTLE_MS,
@@ -34,6 +34,13 @@ type PollRequestOptions = {
 };
 
 type PollRequestResult = 'success' | 'failed' | 'aborted';
+
+// 폴링 요청이 끊긴 것을 catch 의 AbortError 처리(시간 초과는 실패, 그 밖은 중단)로 넘길 때 쓴다.
+const pollAbortError = () => {
+  const error = new Error('Polling request aborted');
+  error.name = 'AbortError';
+  return error;
+};
 
 const parseStopAt = (stopAt: string | null | undefined) => {
   if (!stopAt) return null;
@@ -204,9 +211,6 @@ export function useVotePolling({
     // 실시간 모드 제거됨: 항상 폴링 수행
     const startTime = performance.now();
     requestStartTimeRef.current = startTime;
-    // 확인 기록을 잃어 본인 투표 기록 읽기를 멈췄는지. 실패가 아니라 건너뛴 것이다.
-    let memberRecordLost = false;
-    let stopMemberWatch = () => {};
     try {
       const shouldLog = !lastPollingUpdateRef.current ||
         (Date.now() - lastPollingUpdateRef.current.getTime()) > POLLING_LOG_THROTTLE_MS;
@@ -260,24 +264,42 @@ export function useVotePolling({
       // 프로필이 나중에 로드되면 다음 폴링이 읽는다.
       if (currentUser && await hasLoadedMemberProfile(currentUser.id)) {
         if (!isMountedRef.current) return 'aborted';
-        // SDK 는 실제 전송 전에 세션을 await 한다. 판정 뒤나 그 틈에 기록이 지워지면 곧바로 중단한다.
-        // 공개 데이터는 이미 반영했으므로 이 시점의 중단은 읽기만 멈춘다.
-        stopMemberWatch = watchProfileConfirmation(currentUser.id, () => {
-          memberRecordLost = true;
-          controller.abort();
-        });
-        if (memberRecordLost) return 'success';
-        const { data: userVoteData, error: userVoteError } = await supabase
-          .from('vote_pick')
-          .select('vote_item_id, amount, created_at')
-          .eq('vote_id', vote.id)
-          .eq('user_id', currentUser.id)
-          .order('created_at', { ascending: false })
-          .abortSignal(controller.signal)
-          .returns<VotePickRow[]>();
-        stopMemberWatch();
+        // 확인한 회원의 세션 토큰으로만 읽는다. 기록을 잃으면 이 읽기만 멈추고 폴링 요청은 그대로 둔다.
+        // 공개 데이터는 이미 반영했으므로 건너뛰거나 멈춘 읽기도 이번 차례는 성공이다.
+        const member = await openMemberRequest(supabase, currentUser.id, { outer: controller.signal });
+        if (!isMountedRef.current) {
+          member?.close();
+          return 'aborted';
+        }
+        // 폴링 요청 자체의 중단(시간 초과·숨김·새 요청)은 아래 catch 가 예전처럼 실패나 중단으로 센다.
+        // 기록을 잃어 건너뛰거나 멈춘 개인 기록 읽기만 이번 차례의 성공이다.
+        if (!member) {
+          if (controller.signal.aborted) throw pollAbortError();
+          return 'success';
+        }
+        let userVoteResult: { data: VotePickRow[] | null; error: unknown };
+        try {
+          userVoteResult = await supabase
+            .from('vote_pick')
+            .select('vote_item_id, amount, created_at')
+            .eq('vote_id', vote.id)
+            .eq('user_id', currentUser.id)
+            .order('created_at', { ascending: false })
+            .abortSignal(member.signal)
+            .setHeader('Authorization', member.authorization)
+            .returns<VotePickRow[]>();
+        } catch (error) {
+          // 기록을 잃어 멈춘 개인 기록 읽기는 실패가 아니다.
+          if (member.lost()) return isMountedRef.current ? 'success' : 'aborted';
+          throw error;
+        } finally {
+          member.close();
+        }
         if (!isMountedRef.current) return 'aborted';
-        if (memberRecordLost) return 'success';
+        if (member.lost()) return 'success';
+        // postgrest-js 는 중단을 던지지 않고 error 로 돌려준다. 폴링 요청의 중단으로 다룬다.
+        if (controller.signal.aborted) throw pollAbortError();
+        const { data: userVoteData, error: userVoteError } = userVoteResult;
         if (userVoteError) {
           console.error('[Polling] User vote fetch error:', userVoteError);
           updateConnectionQuality(false);
@@ -287,7 +309,6 @@ export function useVotePolling({
       }
       return 'success';
     } catch (error) {
-      if (memberRecordLost) return 'success';
       const isAbortError = (error as { name?: string } | null)?.name === 'AbortError';
       // visibility 전환·언마운트·새 요청에 의한 취소는 정상 cleanup 흐름이다.
       if (isAbortError && !didTimeout) return 'aborted';
@@ -301,7 +322,6 @@ export function useVotePolling({
       markPollingFailure(responseTime);
       return 'failed';
     } finally {
-      stopMemberWatch();
       clearTimeout(timeout);
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;

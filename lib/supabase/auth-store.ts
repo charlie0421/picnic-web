@@ -24,7 +24,11 @@ import {
 
 import { performInstantUserAuthImpl, checkTokenStatusFromCookiesImpl } from './auth-store-auth';
 import { signOutImpl, loadUserProfileImpl } from './auth-store-profile';
-import { clearProfileConfirmation, getConfirmedProfileUserId } from './auth-store-profile-confirmation';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  invalidateProfileConfirmation,
+} from './auth-store-profile-confirmation';
 
 // Re-export AuthContextType so that consumers can keep importing from './auth-store'
 export type { AuthContextType } from './auth-store-types';
@@ -205,10 +209,16 @@ export class AuthStore implements AuthStoreAccessor {
   private syncProfileConfirmation(event: string, session: any): void {
     const sessionUserId = session?.user?.id;
     const confirmedUserId = getConfirmedProfileUserId();
+    // 저장된 토큰 경로는 재인증하지 않아 저장소 사용자가 이전 사용자로 남는다. 기록이 비어도 그와 대조한다.
+    const storeUserId = this.state.user?.id;
+    const otherUser =
+      !!sessionUserId &&
+      ((!!confirmedUserId && sessionUserId !== confirmedUserId) || (!!storeUserId && sessionUserId !== storeUserId));
     // 세션 없는 INITIAL_SESSION 은 지우지 않는다: 첫 세션 읽기가 일시 오류로 실패해도 로그인은 유지된다.
     // 세션이 정말 없어지면 SDK 가 SIGNED_OUT 을 따로 보낸다.
-    if (event === 'SIGNED_OUT' || (sessionUserId && confirmedUserId && sessionUserId !== confirmedUserId)) {
-      clearProfileConfirmation();
+    // 세대도 함께 올려, 그 전에 보낸 프로필 요청의 늦은 200 이 기록을 되살리지 않게 한다.
+    if (event === 'SIGNED_OUT' || otherUser) {
+      invalidateProfileConfirmation();
     }
   }
 

@@ -398,6 +398,61 @@ describe('NotificationInboxService', () => {
     });
   });
 
+  describe('fetchNotifications — 확인한 회원의 신호·토큰(D12)', () => {
+    // 두 조회 모두 abortSignal·setHeader 를 받는지 기록한다.
+    function pinnableChain(rows: unknown[]) {
+      const calls = { abortSignal: [] as AbortSignal[], setHeader: [] as [string, string][] };
+      const builder: any = {
+        select: () => builder,
+        eq: () => builder,
+        order: () => builder,
+        limit: () => builder,
+        abortSignal: (signal: AbortSignal) => { calls.abortSignal.push(signal); return builder; },
+        setHeader: (name: string, value: string) => { calls.setHeader.push([name, value]); return builder; },
+        then: (done: (value: unknown) => unknown) => Promise.resolve({ data: rows, error: null }).then(done),
+      };
+      return { builder, calls };
+    }
+
+    it('개인 알림과 방송 알림에 같은 신호와 Authorization 을 싣는다', async () => {
+      const personal = pinnableChain([]);
+      const broadcast = pinnableChain([]);
+      mockFrom.mockImplementation((table: string) => (table === 'user_notifications' ? personal.builder : broadcast.builder));
+      const signal = new AbortController().signal;
+      await NotificationInboxService.fetchNotifications({ userId: 'user-1', signal, authorization: 'Bearer token-user-1' });
+      expect(personal.calls.abortSignal).toEqual([signal]);
+      expect(personal.calls.setHeader).toEqual([['Authorization', 'Bearer token-user-1']]);
+      expect(broadcast.calls.abortSignal).toEqual([signal]);
+      expect(broadcast.calls.setHeader).toEqual([['Authorization', 'Bearer token-user-1']]);
+      expect(mockGetUser).not.toHaveBeenCalled();
+    });
+
+    it('방송 알림 조회 중 중단되면 경고를 남기지 않고 빈 목록을 준다', async () => {
+      const controller = new AbortController();
+      const personal = pinnableChain([]);
+      const broadcast: any = {
+        select: () => broadcast,
+        order: () => broadcast,
+        limit: () => broadcast,
+        abortSignal: () => broadcast,
+        setHeader: () => broadcast,
+        then: (done: (value: unknown) => unknown) => {
+          controller.abort();
+          return Promise.resolve({ data: null, error: { message: 'AbortError' } }).then(done);
+        },
+      };
+      mockFrom.mockImplementation((table: string) => (table === 'user_notifications' ? personal.builder : broadcast));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const result = await NotificationInboxService.fetchNotifications({
+        userId: 'user-1',
+        signal: controller.signal,
+        authorization: 'Bearer token-user-1',
+      });
+      expect(result).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('markAsRead', () => {
     it('marks notification as read successfully', async () => {
       const updateChain = {
@@ -435,12 +490,18 @@ describe('NotificationInboxService', () => {
 
   describe('getUnreadCount', () => {
     const answer = (result: { count: number | null; error: unknown }) => {
-      const abortSignal = vi.fn(async (_signal: AbortSignal) => result);
-      const second = vi.fn(() => ({ abortSignal, then: (done: (value: typeof result) => unknown) => Promise.resolve(result).then(done) }));
+      const builder: any = {
+        then: (done: (value: typeof result) => unknown) => Promise.resolve(result).then(done),
+      };
+      const abortSignal = vi.fn((_signal: AbortSignal) => builder);
+      const setHeader = vi.fn((_name: string, _value: string) => builder);
+      builder.abortSignal = abortSignal;
+      builder.setHeader = setHeader;
+      const second = vi.fn(() => builder);
       const first = vi.fn(() => ({ eq: second }));
       const select = vi.fn(() => ({ eq: first }));
       mockFrom.mockReturnValue({ select });
-      return { select, first, second, abortSignal };
+      return { select, first, second, abortSignal, setHeader };
     };
 
     it('counts the unread rows of the given user, and asks the auth server nothing', async () => {
@@ -458,10 +519,18 @@ describe('NotificationInboxService', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const cancel = new AbortController();
       cancel.abort();
-      expect(await NotificationInboxService.getUnreadCount('user-1', cancel.signal)).toBe(0);
+      expect(await NotificationInboxService.getUnreadCount('user-1', { signal: cancel.signal, authorization: 'Bearer t' })).toBe(0);
       expect(abortSignal).toHaveBeenCalledWith(cancel.signal);
       expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
+    });
+
+    it('pins the given Authorization of the confirmed member (D12)', async () => {
+      const { abortSignal, setHeader } = answer({ count: 2, error: null });
+      const request = { signal: new AbortController().signal, authorization: 'Bearer token-user-1' };
+      expect(await NotificationInboxService.getUnreadCount('user-1', request)).toBe(2);
+      expect(abortSignal).toHaveBeenCalledWith(request.signal);
+      expect(setHeader).toHaveBeenCalledWith('Authorization', 'Bearer token-user-1');
     });
 
     it.each([['an error', { count: null, error: { message: 'Count error' } }], ['no rows', { count: null, error: null }]])('returns 0 on %s', async (_label, result) => {

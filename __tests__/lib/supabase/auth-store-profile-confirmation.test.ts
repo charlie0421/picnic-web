@@ -30,10 +30,47 @@ import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required
 import {
   clearProfileConfirmation,
   getConfirmedProfileUserId,
+  getProfileConfirmationEpoch,
+  invalidateProfileConfirmation,
   markProfileConfirmed,
   subscribeProfileConfirmation as subscribe,
   watchProfileConfirmation,
 } from '@/lib/supabase/auth-store-profile-confirmation';
+
+describe('프로필 확인 기록 — 세션 세대(invalidateProfileConfirmation)', () => {
+  beforeEach(() => clearProfileConfirmation());
+  afterEach(() => clearProfileConfirmation());
+
+  it('세대를 1 올리고 기록을 지운다. 기록이 이미 비어 있어도 올린다', () => {
+    markProfileConfirmed(U1);
+    const before = getProfileConfirmationEpoch();
+    invalidateProfileConfirmation();
+    expect(getProfileConfirmationEpoch()).toBe(before + 1);
+    expect(getConfirmedProfileUserId()).toBeNull();
+    invalidateProfileConfirmation();
+    expect(getProfileConfirmationEpoch()).toBe(before + 2);
+  });
+
+  it('감시자를 구독자보다 먼저 부른다', () => {
+    markProfileConfirmed(U1);
+    const order: string[] = [];
+    const stopListen = subscribe(() => order.push('listener'));
+    const stopWatch = watchProfileConfirmation(U1, () => order.push('watcher'));
+    invalidateProfileConfirmation();
+    expect(order).toEqual(['watcher', 'listener']);
+    stopListen();
+    stopWatch();
+  });
+
+  it('기록하거나 지우는 것만으로는 세대가 바뀌지 않는다', () => {
+    const before = getProfileConfirmationEpoch();
+    markProfileConfirmed(U1);
+    clearProfileConfirmation();
+    markProfileConfirmed(U2);
+    clearProfileConfirmation(U2);
+    expect(getProfileConfirmationEpoch()).toBe(before);
+  });
+});
 
 describe('프로필 확인 기록 — 구독', () => {
   const unsubscribers: (() => void)[] = [];
@@ -297,6 +334,31 @@ describe('AuthStore — 프로필 확인 기록', () => {
     expect(getConfirmedProfileUserId()).toBe(U1);
   });
 
+  it('(세대) 같은 사용자의 이벤트·세션 없는 INITIAL_SESSION 은 세대를 바꾸지 않고, SIGNED_OUT·다른 사용자의 세션은 바꾼다', async () => {
+    await signInConfirmed(store, U1);
+    const handler = supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0];
+    const same = { user: { id: U1, app_metadata: { provider: 'google' } } };
+    const start = getProfileConfirmationEpoch();
+    for (const event of ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED']) {
+      await handler(event, same);
+    }
+    await handler('INITIAL_SESSION', null);
+    expect(getProfileConfirmationEpoch()).toBe(start);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+
+    void handler('SIGNED_OUT', null);
+    expect(getProfileConfirmationEpoch()).toBe(start + 1);
+  });
+
+  it('(세대) 기록이 비어 있어도 저장소 사용자와 다른 사용자의 세션이면 세대를 바꾼다', async () => {
+    await signInConfirmed(store, U1);
+    clearProfileConfirmation();
+    const handler = supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0];
+    const start = getProfileConfirmationEpoch();
+    void handler('SIGNED_IN', { user: { id: U2, app_metadata: {} } });
+    expect(getProfileConfirmationEpoch()).toBe(start + 1);
+  });
+
   it('저장소의 사용자가 다른 사용자로 바뀌면 기록을 지운다', async () => {
     await signInConfirmed(store, U1);
     // 프로필이 남아 있어도 사용자가 바뀌면 그 프로필의 확인은 무효다.
@@ -400,5 +462,114 @@ describe('AuthStore — 저장된 토큰으로 시작한 경로의 인증 이벤
     void handler()('SIGNED_OUT', null);
     expect(getConfirmedProfileUserId()).toBeNull();
     expect(onLost).toHaveBeenCalledTimes(1);
+  });
+
+  it('(세대) 같은 사용자의 이벤트·세션 없는 INITIAL_SESSION 은 세대를 바꾸지 않는다', async () => {
+    await signInConfirmed(store, U1);
+    const start = getProfileConfirmationEpoch();
+    const same = { user: { id: U1, app_metadata: {} } };
+    for (const event of ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED']) {
+      void handler()(event, same);
+    }
+    void handler()('INITIAL_SESSION', null);
+    expect(getProfileConfirmationEpoch()).toBe(start);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+  });
+
+  it('(세대) SIGNED_OUT 과 다른 사용자의 세션은 세대를 바꾼다. 저장소 사용자는 그대로라도 그렇다', async () => {
+    await signInConfirmed(store, U1);
+    const start = getProfileConfirmationEpoch();
+    void handler()('SIGNED_IN', { user: { id: U2, app_metadata: {} } });
+    expect(getProfileConfirmationEpoch()).toBe(start + 1);
+    // 저장된 토큰 경로는 재인증하지 않아 저장소 사용자는 U1 로 남는다. 기록이 비어도 다른 사용자다.
+    expect(store.getState().user?.id).toBe(U1);
+    void handler()('TOKEN_REFRESHED', { user: { id: U2, app_metadata: {} } });
+    expect(getProfileConfirmationEpoch()).toBe(start + 2);
+    void handler()('SIGNED_OUT', null);
+    expect(getProfileConfirmationEpoch()).toBe(start + 3);
+  });
+
+  describe('진행 중인 프로필 요청과 세대', () => {
+    let answer: (response: Response) => void = () => {};
+
+    async function startLoad() {
+      store.updateState({ ...store.getState(), user: { id: U1 } as any, isAuthenticated: true, isLoading: false, isInitialized: true });
+      (globalThis.fetch as any).mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { answer = resolve; }),
+      );
+      const pending = store.loadUserProfile(U1);
+      // fetch 가 불릴 때까지 기다린다.
+      await Promise.resolve();
+      expect(globalThis.fetch).toHaveBeenCalledWith('/api/user/profile', expect.anything());
+      return pending;
+    }
+    const okFor = (id: string) => Response.json({ success: true, user: { id, email: `${id}@example.com`, name: 'fan' } });
+
+    it('응답 전에 SIGNED_OUT 이 오면 늦은 200 을 버린다(기록은 비어 있다)', async () => {
+      const pending = startLoad();
+      await Promise.resolve();
+      void handler()('SIGNED_OUT', null);
+      answer(okFor(U1));
+      await expect(pending).resolves.toBeNull();
+      expect(getConfirmedProfileUserId()).toBeNull();
+      expect(store.getState().userProfile).toBeNull();
+    });
+
+    it('응답 전에 다른 사용자의 SIGNED_IN 이 오면 늦은 200 을 버린다(저장소 사용자는 그대로)', async () => {
+      const pending = startLoad();
+      await Promise.resolve();
+      void handler()('SIGNED_IN', { user: { id: U2, app_metadata: {} } });
+      expect(store.getState().user?.id).toBe(U1);
+      answer(okFor(U1));
+      await expect(pending).resolves.toBeNull();
+      expect(getConfirmedProfileUserId()).toBeNull();
+    });
+
+    it('세대가 바뀐 뒤의 로드는 진행 중인 이전 요청을 재사용하지 않고, 이전 요청의 늦은 답은 새 기록을 지우지 않는다', async () => {
+      const stale = startLoad();
+      await Promise.resolve();
+      const answerStale = answer;
+      // 다른 탭이 로그아웃한 뒤 같은 회원으로 다시 로그인했다. 다시 로그인은 세대를 바꾸지 않는다.
+      void handler()('SIGNED_OUT', null);
+      void handler()('SIGNED_IN', { user: { id: U1, app_metadata: {} } });
+      const fresh = startLoad();
+      await Promise.resolve();
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+      answer(okFor(U1));
+      await expect(fresh).resolves.toMatchObject({ id: U1 });
+      expect(getConfirmedProfileUserId()).toBe(U1);
+
+      answerStale(okFor(U1));
+      await expect(stale).resolves.toBeNull();
+      expect(getConfirmedProfileUserId()).toBe(U1);
+    });
+
+    it('세대가 바뀐 이전 요청이 늦게 실패해도(예외 경로) 뒤의 로드가 남긴 기록을 지우지 않는다', async () => {
+      store.updateState({ ...store.getState(), user: { id: U1 } as any, isAuthenticated: true, isLoading: false, isInitialized: true });
+      let failStale: (error: Error) => void = () => {};
+      (globalThis.fetch as any).mockImplementationOnce(
+        () => new Promise<Response>((_resolve, reject) => { failStale = reject; }),
+      );
+      const stale = store.loadUserProfile(U1);
+      await Promise.resolve();
+      void handler()('SIGNED_OUT', null);
+      const fresh = startLoad();
+      await Promise.resolve();
+      answer(okFor(U1));
+      await expect(fresh).resolves.toMatchObject({ id: U1 });
+
+      failStale(new Error('network'));
+      await expect(stale).resolves.toBeNull();
+      expect(getConfirmedProfileUserId()).toBe(U1);
+    });
+
+    it('사이에 이벤트가 없으면(같은 사용자의 이벤트만 있으면) 200 으로 기록한다', async () => {
+      const pending = startLoad();
+      await Promise.resolve();
+      void handler()('TOKEN_REFRESHED', { user: { id: U1, app_metadata: {} } });
+      answer(okFor(U1));
+      await expect(pending).resolves.toMatchObject({ id: U1 });
+      expect(getConfirmedProfileUserId()).toBe(U1);
+    });
   });
 });

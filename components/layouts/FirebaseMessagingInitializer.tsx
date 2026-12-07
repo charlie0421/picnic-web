@@ -7,6 +7,7 @@ import {
   watchProfileConfirmation,
 } from '@/lib/supabase/auth-store-profile-confirmation';
 import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
+import { openMemberRequest } from '@/lib/supabase/member-request';
 
 function runWhenIdle(callback: () => void) {
   if (typeof window === 'undefined') return;
@@ -97,26 +98,25 @@ export default function FirebaseMessagingInitializer() {
         const { createBrowserSupabaseClient } = await import('@/lib/supabase/client');
         const supabase = createBrowserSupabaseClient();
 
+        // 프로필을 확인한 회원의 세션일 때만 등록한다. 예전처럼 SIGNED_IN 을 기다려 등록하지 않는다.
+        // 새 로그인은 프로필이 로드된 뒤 이 효과가 다시 실행되어 등록한다.
+        // 그 세션의 토큰을 고정해, 다른 탭이 회원을 바꿔도 확인한 회원으로만 등록한다.
+        const member = await openMemberRequest(supabase, memberId, { outer: controller.signal });
+        if (!member) return;
         try {
-          // 프로필을 확인한 회원의 세션일 때만 등록한다. 예전처럼 SIGNED_IN 을 기다려 등록하지 않는다.
-          // 새 로그인은 프로필이 로드된 뒤 이 효과가 다시 실행되어 등록한다.
-          const session = (await supabase.auth.getSession()).data.session;
-          // SDK 는 호출 시점에 세션을 다시 읽어 토큰을 붙인다. 그사이 다른 탭이 회원을 바꿔도
-          // 확인한 회원으로만 등록되게 확인한 세션의 토큰을 직접 싣는다.
-          const accessToken = session?.access_token;
-          if (!cancelled && stillConfirmed() && session?.user?.id === memberId && accessToken) {
-            await supabase.functions.invoke('register-push-token', {
-              body: { platform: 'web', token },
-              headers: { Authorization: `Bearer ${accessToken}` },
-              signal: controller.signal,
-            });
-          }
+          await supabase.functions.invoke('register-push-token', {
+            body: { platform: 'web', token },
+            headers: { Authorization: member.authorization },
+            signal: member.signal,
+          });
         } catch (error) {
           // 기록을 잃거나 정리돼 중단된 등록은 실패가 아니다.
-          if (!controller.signal.aborted) console.warn('[FCM] token register failed', error);
+          if (!member.signal.aborted) console.warn('[FCM] token register failed', error);
+        } finally {
+          member.close();
         }
 
-        if (cancelled || controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted || member.signal.aborted) return;
         unsubscribeMessage = onMessage(getMessaging(app), (payload) => {
           console.log('[FCM] foreground message', payload);
         });

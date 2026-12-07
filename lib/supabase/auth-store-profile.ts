@@ -10,7 +10,11 @@
 import { UserProfiles } from '@/types/interfaces';
 import { debugLog, type AuthStoreAccessor } from './auth-store-types';
 import { REQUIRED_AGREEMENT_UNAVAILABLE_CODE } from '@/lib/required-agreement/handle-required-agreement';
-import { clearProfileConfirmation, markProfileConfirmed } from './auth-store-profile-confirmation';
+import {
+  clearProfileConfirmation,
+  getProfileConfirmationEpoch,
+  markProfileConfirmed,
+} from './auth-store-profile-confirmation';
 
 // 서버가 세션을 거절한 401 의 code(lib/required-agreement/server.ts).
 const UNAUTHORIZED_CODE = 'UNAUTHORIZED';
@@ -99,6 +103,9 @@ function isCurrentUser(store: AuthStoreAccessor, userId: string): boolean {
   return store.getState().user?.id === userId;
 }
 
+// 진행 중인 로드가 시작된 세션 세대. 세대가 바뀐 뒤의 로드는 그 요청을 재사용하지 않는다(그 답은 버려진다).
+const profileLoadEpochs = new WeakMap<Promise<UserProfiles | null>, number>();
+
 export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: string): Promise<UserProfiles | null> {
   const currentState = store.getState();
   if (!currentState.isAuthenticated || !currentState.user || currentState.user.id !== userId) {
@@ -115,7 +122,7 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
 
   const profileLoadPromises = store.getProfileLoadPromises();
   const cachedPromise = profileLoadPromises.get(userId);
-  if (cachedPromise) {
+  if (cachedPromise && profileLoadEpochs.get(cachedPromise) === getProfileConfirmationEpoch()) {
     if (process.env.NODE_ENV === 'development') {
       debugLog('⏳ [AuthStore] 프로필 로딩 Promise 재사용:', {
         userId: userId.substring(0, 8) + '...',
@@ -126,6 +133,10 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
 
   // 이번 로드가 API 성공으로 끝났는지. 아니면 이 사용자의 확인 기록을 지운다(D12).
   let confirmed = false;
+  // 요청을 보내기 전의 세션 세대. 저장된 토큰 경로는 로그아웃·다른 사용자의 로그인에도 저장소 사용자가
+  // 그대로라, 사용자 대조만으로는 그사이 바뀐 세션의 늦은 200 을 막지 못한다.
+  const sessionEpoch = getProfileConfirmationEpoch();
+  const sessionChanged = () => getProfileConfirmationEpoch() !== sessionEpoch;
   const loadPromise = (async () => {
     try {
       debugLog('🔍 [AuthStore] API를 통한 프로필 조회 시작:', { userId: userId.substring(0, 8) + '...' });
@@ -192,7 +203,8 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
 
       // 응답을 기다리는 사이 저장소의 사용자가 바뀌었으면 결과를 버린다.
       // 이전 사용자를 기록·저장하거나, 탈퇴 처리로 지금 사용자를 로그아웃시키지 않기 위해서다.
-      if (!isCurrentUser(store, userId)) return null;
+      // 응답 전에 세션이 이 사용자에게서 떠났으면(로그아웃·다른 사용자) 상태도 기록도 바꾸지 않는다.
+      if (!isCurrentUser(store, userId) || sessionChanged()) return null;
 
       // 탈퇴(soft delete) 처리된 계정은 즉시 로그아웃 후 로그인 페이지로 이동
       if (userProfile.deleted_at) {
@@ -248,8 +260,8 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
       return userProfile;
     } catch (error) {
       console.error('❌ [AuthStore] API 프로필 조회 예외:', error);
-      // 아래 가짜 프로필이 이전의 확인 기록을 물려받지 않게 먼저 지운다.
-      clearProfileConfirmation(userId);
+      // 아래 가짜 프로필이 이전의 확인 기록을 물려받지 않게 먼저 지운다. 세대가 바뀌었으면 지금 기록은 뒤의 로드 것이다.
+      if (!sessionChanged()) clearProfileConfirmation(userId);
 
       if (process.env.NODE_ENV === 'development') {
         debugLog('🔧 [AuthStore] 개발환경 - 기본 프로필 fallback');
@@ -258,7 +270,7 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
         const { data: { user: currentUser } } = await supabaseClient?.auth.getUser() || { data: { user: null } };
 
         // 저장소의 사용자가 바뀌었으면 이전 사용자의 가짜 프로필을 쓰지 않는다.
-        if (currentUser && currentUser.id === userId && isCurrentUser(store, userId)) {
+        if (currentUser && currentUser.id === userId && isCurrentUser(store, userId) && !sessionChanged()) {
           const fallbackProfile: UserProfiles = {
             id: userId,
             email: currentUser.email || null,
@@ -304,10 +316,12 @@ export async function loadUserProfileImpl(store: AuthStoreAccessor, userId: stri
     }
   })()
     .finally(() => {
-      if (!confirmed) clearProfileConfirmation(userId);
-      profileLoadPromises.delete(userId);
+      // 세대가 바뀌었으면 그때 기록은 이미 지워졌다. 지금 기록은 뒤의 로드가 남긴 것이라 둔다.
+      if (!confirmed && !sessionChanged()) clearProfileConfirmation(userId);
+      if (profileLoadPromises.get(userId) === loadPromise) profileLoadPromises.delete(userId);
     });
 
+  profileLoadEpochs.set(loadPromise, sessionEpoch);
   profileLoadPromises.set(userId, loadPromise);
   return loadPromise;
 }

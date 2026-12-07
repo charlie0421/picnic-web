@@ -6,10 +6,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 const getUser = vi.fn();
-// postgrest-js 처럼 eq 뒤에 abortSignal 을 붙일 수 있고, 어느 단계에서든 await 할 수 있다.
+// 쓰기는 확인한 회원의 세션 토큰으로 고정한다(lib/supabase/member-request.ts).
+const sessionOf = (id: string) => ({ data: { session: { user: { id }, access_token: `token-${id}` } } });
+const getSession = vi.fn();
+// postgrest-js 처럼 eq 뒤에 abortSignal·setHeader 를 붙일 수 있고, 어느 단계에서든 await 할 수 있다.
 type UpdateResult = { error: unknown };
-const updateBuilder = {
+const updateBuilder: Record<string, any> = {
   abortSignal: vi.fn((_signal: AbortSignal) => updateBuilder),
+  setHeader: vi.fn((_name: string, _value: string) => updateBuilder),
   then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
     Promise.resolve<UpdateResult>({ error: null }).then(done, fail),
 };
@@ -33,19 +37,28 @@ vi.mock('@/stores/languageStore', () => ({
   }),
 }));
 vi.mock('@/lib/supabase/client', () => ({
-  createBrowserSupabaseClient: () => ({ auth: { getUser }, from }),
+  createBrowserSupabaseClient: () => ({ auth: { getUser, getSession }, from }),
 }));
+vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal) =>
+  (await import('../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
 vi.mock('@/lib/supabase/auth-store', () => ({
   AuthStore: { getInstance: () => ({ getState }) },
 }));
 
 import { useLocaleRouter } from '@/hooks/useLocaleRouter';
-import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  markProfileConfirmed,
+} from '@/lib/supabase/auth-store-profile-confirmation';
+import { activeWatches } from '../helpers/profile-confirmation-watches';
+import { MEMBER_REQUEST_DEADLINE_MS } from '@/lib/supabase/member-request';
 
 beforeEach(() => {
   vi.clearAllMocks();
   clearProfileConfirmation();
   getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
+  getSession.mockReset().mockImplementation(async () => sessionOf('user-1'));
 });
 
 describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
@@ -75,6 +88,41 @@ describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
     expect(update).toHaveBeenCalledWith({ language: 'zh' });
     expect(eq).toHaveBeenCalledWith('id', 'user-1');
     expect(updateBuilder.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(updateBuilder.setHeader).toHaveBeenCalledWith('Authorization', 'Bearer token-user-1');
+    expect(activeWatches.count).toBe(0);
+  });
+
+  it('세션이 다른 사용자면 쓰지 않고 확인 기록을 지운다. 화면은 바꾼다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+    markProfileConfirmed('user-1');
+    getSession.mockImplementation(async () => sessionOf('user-2'));
+    const { result } = renderHook(() => useLocaleRouter());
+    await act(async () => { await result.current.changeLocale('ja'); });
+    expect(from).not.toHaveBeenCalled();
+    expect(getConfirmedProfileUserId()).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    expect(activeWatches.count).toBe(0);
+    expect(document.cookie).toContain('locale=ja');
+    warn.mockRestore();
+  });
+
+  it('세션 읽기가 끝나지 않아도 상한이 지나면 감시를 놓는다(m1)', async () => {
+    vi.useFakeTimers();
+    try {
+      getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+      markProfileConfirmed('user-1');
+      getSession.mockImplementation(() => new Promise(() => {}));
+      const { result } = renderHook(() => useLocaleRouter());
+      void result.current.changeLocale('ja');
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(activeWatches.count).toBe(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(MEMBER_REQUEST_DEADLINE_MS); });
+      expect(activeWatches.count).toBe(0);
+      expect(from).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 이 mock 은 그 틈을 둔 뒤
@@ -90,14 +138,16 @@ describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
       markProfileConfirmed('user-1');
       update.mockImplementationOnce((values: Record<string, string>) => {
         let signal: AbortSignal | undefined;
+        let authorization: string | undefined;
         const builder = {
           abortSignal: (next: AbortSignal) => { signal = next; return builder; },
+          setHeader: (name: string, value: string) => { if (name === 'Authorization') authorization = value; return builder; },
           then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
             (async (): Promise<UpdateResult> => {
               reachedGap();
               await new Promise<void>((resolve) => { openGap = resolve; });
               if (signal?.aborted) return { error: { message: 'AbortError: aborted', code: '' } };
-              sent.push(values);
+              sent.push({ ...values, authorization: authorization ?? '' });
               return { error: null };
             })().then(done, fail),
         };
@@ -136,7 +186,7 @@ describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
     it('기록이 계속 있으면 한 번 쓴다', async () => {
       const { done } = await startChange();
       await act(async () => { openGap(); await done; });
-      expect(sent).toEqual([{ language: 'ja' }]);
+      expect(sent).toEqual([{ language: 'ja', authorization: 'Bearer token-user-1' }]);
     });
   });
 });

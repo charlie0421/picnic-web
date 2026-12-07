@@ -7,6 +7,11 @@ import { AntiAbuseError, mapAntiAbuseError } from '@/lib/anti-abuse/handler';
 import { RateLimitedDialog } from '@/components/anti-abuse/RateLimitedDialog';
 import { attributedDestination } from '@/lib/charts/campaign-destination';
 import HlsVideo from '@/components/client/HlsVideo';
+import { readBrowserIdentity } from '@/lib/required-agreement/browser-identity';
+import { browserAgreementTransport } from '@/lib/required-agreement/browser-transport';
+import { createRequiredAgreementClient, requiredAgreementErrorKind } from '@/lib/required-agreement/client';
+import { isAgreementComplete } from '@/lib/required-agreement/contract';
+import { redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
 
 type IssuedAd = {
   id: string;
@@ -52,14 +57,29 @@ export default function ShortformAdPlayerPage() {
 
   const invokeIssue = useCallback(async () => {
     setIssuing(true);
+    issuedUserIdRef.current = null;
     try {
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      const auth = token ? `Bearer ${token}` : null;
-      issuedUserIdRef.current = data.session?.user?.id ?? null;
+      // 발급 함수는 동의를 확인하지 않는다(PICNIC-3353). 발급에 쓸 그 토큰으로 동의 상태를 먼저 읽고,
+      // 동의를 마친 같은 사용자일 때만 같은 토큰으로 발급한다. 다른 탭이 바꾼 세션의 토큰은 쓰지 않는다.
+      const identity = await readBrowserIdentity();
+      if (!identity) throw new Error('no session');
+      let complete = false;
+      try {
+        const state = await createRequiredAgreementClient(browserAgreementTransport).readStatus(identity);
+        complete = isAgreementComplete(state, identity.userId);
+      } catch (error) {
+        // 권한 거절은 동의 전 회원이다. 그 밖의 조회 실패는 광고 없이 둔다.
+        if (requiredAgreementErrorKind(error) !== 'FORBIDDEN') throw error;
+      }
+      if (!complete) {
+        redirectToRequiredAgreement();
+        return;
+      }
+      const auth = `Bearer ${identity.accessToken}`;
+      issuedUserIdRef.current = identity.userId;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/ad-shortform-issue`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
-      if (auth) headers.set('Authorization', auth);
+      headers.set('Authorization', auth);
       const res = await fetch(url, { method: 'GET', headers });
       if (!res.ok) {
         // anti-abuse 429 매핑 — RateLimitedDialog 노출 후 페이지 종료
@@ -81,7 +101,7 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setIssuing(false);
     }
-  }, [supabase]);
+  }, []);
 
   const callView = useCallback(async () => {
     if (!tokens?.view_token || callingView) return;

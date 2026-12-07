@@ -7,7 +7,7 @@ import { useLanguageStore } from '../stores/languageStore';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, type Language } from '../config/settings';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
-import { watchProfileConfirmation } from '@/lib/supabase/auth-store-profile-confirmation';
+import { createMemberRequestDeadline, openMemberRequest, type MemberRequest } from '@/lib/supabase/member-request';
 
 interface LocaleRouterReturn {
   currentLocale: Language;
@@ -119,9 +119,10 @@ export function useLocaleRouter(): LocaleRouterReturn {
     }
 
     // user_profiles.language 업데이트 (로그인한 사용자인 경우에만)
-    // 확인 기록을 잃어 쓰기를 멈췄으면 실패가 아니라 건너뛴 것이다.
-    let recordLost = false;
-    let stopWatch = () => {};
+    // 확인 기록을 잃어 쓰기를 멈췄거나 건너뛰었으면 실패가 아니다.
+    let member: MemberRequest | null = null;
+    // 세션 읽기나 SDK 의 토큰 await 가 끝나지 않아도 언어 변경마다 감시가 쌓이지 않게 상한을 둔다.
+    const deadline = createMemberRequestDeadline();
     try {
       const supabase = createBrowserSupabaseClient();
       const { data: { user } } = await supabase.auth.getUser();
@@ -136,21 +137,17 @@ export function useLocaleRouter(): LocaleRouterReturn {
           normalizedLanguage = 'zh-TW';
         }
         
-        // SDK 는 실제 전송 전에 세션을 await 한다. 판정 뒤나 그 틈에 기록이 지워지면 곧바로 중단한다.
-        const write = new AbortController();
-        stopWatch = watchProfileConfirmation(user.id, () => {
-          recordLost = true;
-          write.abort();
-        });
-        // 기록을 잃어 중단한 쓰기는 조용히 건너뛴다. 쿠키·번역·이동은 그대로 한다.
-        if (!recordLost) {
+        // 확인한 회원의 세션 토큰으로만 쓴다. 기록을 잃으면 곧바로 중단한다. 쿠키·번역·이동은 그대로 한다.
+        member = await openMemberRequest(supabase, user.id, { outer: deadline.signal });
+        if (member) {
           const { error } = await (supabase as any)
             .from('user_profiles')
             .update({ language: normalizedLanguage })
             .eq('id', user.id)
-            .abortSignal(write.signal);
+            .abortSignal(member.signal)
+            .setHeader('Authorization', member.authorization);
 
-          if (!recordLost) {
+          if (!member.signal.aborted) {
             if (error) {
               console.warn('Failed to update user_profiles.language:', error);
             } else {
@@ -161,9 +158,10 @@ export function useLocaleRouter(): LocaleRouterReturn {
       }
     } catch (error) {
       // 로그인하지 않은 경우나 업데이트 실패는 무시 (앱 동작에는 영향 없음)
-      if (!recordLost) console.warn('Failed to update user_profiles.language:', error);
+      if (!member?.signal.aborted) console.warn('Failed to update user_profiles.language:', error);
     } finally {
-      stopWatch();
+      member?.close();
+      deadline.clear();
     }
 
     // 로컬 번역 로드

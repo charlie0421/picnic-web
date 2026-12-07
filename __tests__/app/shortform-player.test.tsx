@@ -16,6 +16,32 @@ const { client, auth } = vi.hoisted(() => {
     };
 });
 vi.mock('@/lib/supabase/client', () => ({ createBrowserSupabaseClient: () => client }));
+
+// PICNIC-3353: 발급 전에 발급에 쓸 토큰으로 동의 상태를 읽는다. 토큰마다 그 사용자의 상태를 돌려준다.
+const agreement = vi.hoisted(() => ({
+    rpc: vi.fn(),
+    redirect: vi.fn(() => true),
+    // 토큰 → 상태 응답. 없으면 동의 완료.
+    states: {} as Record<string, { data: unknown; error: unknown }>,
+}));
+const completeFor = (userId: string) => ({
+    data: { user_id: userId, agreed: true, terms: '2026-12-01T00:00:00Z', privacy: '2026-12-01T00:00:00Z' },
+    error: null,
+});
+vi.mock('@/lib/required-agreement/browser-transport', () => ({
+    browserAgreementTransport: { rpc: agreement.rpc },
+}));
+vi.mock('@/lib/required-agreement/handle-required-agreement', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/required-agreement/handle-required-agreement')>()),
+    redirectToRequiredAgreement: agreement.redirect,
+}));
+beforeEach(() => {
+    agreement.states = {};
+    agreement.redirect.mockClear();
+    agreement.rpc.mockReset().mockImplementation(async (_name: string, _params: unknown, token: string) =>
+        agreement.states[token] ?? completeFor(token === 'test-session' ? 'user-a' : token.replace('token-', 'user-')),
+    );
+});
 vi.mock('next/navigation', () => ({ useRouter: () => ({ back() {} }) }));
 vi.mock('@/components/client/HlsVideo', async () => {
     const { forwardRef } = await import('react');
@@ -89,6 +115,8 @@ describe('광고를 발급받은 사용자에게 고정된 요청', () => {
         await screen.findByLabelText('test ad');
         const [, init] = sent('/ad-shortform-issue')[0];
         expect(new Headers((init as RequestInit).headers).get('Authorization')).toBe(`Bearer ${session.access_token}`);
+        // 동의 상태도 같은 토큰으로 읽었다.
+        expect(agreement.rpc).toHaveBeenCalledWith('get_required_agreement_status', {}, session.access_token);
     }
 
     async function useEverything() {
@@ -131,5 +159,88 @@ describe('광고를 발급받은 사용자에게 고정된 요청', () => {
         expect(sent('/callback-ad-shortform-more')).toHaveLength(0);
         expect(sent('issue_kpop_campaign_click')).toHaveLength(0);
         expect(target.location.replace).toHaveBeenCalledWith(DESTINATION);
+    });
+});
+
+// PICNIC-3353 B1: 발급 직전에 그 토큰으로 동의 상태를 읽고, 동의를 마친 같은 사용자일 때만 같은 토큰으로 발급한다.
+describe('광고 발급 전 동의 확인', () => {
+    const A = { access_token: 'token-a', user: { id: 'user-a' } };
+    const B = { access_token: 'token-b', user: { id: 'user-b' } };
+    let request: ReturnType<typeof vi.fn>;
+    const issued = () => request.mock.calls.filter(([url]) => String(url).endsWith('/ad-shortform-issue'));
+    const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    beforeEach(() => {
+        vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
+        request = vi.fn(async (url: RequestInfo | URL) => {
+            if (String(url).endsWith('/ad-shortform-issue')) return Response.json({
+                impression_id: '12345678-1234-4234-8234-123456789abc',
+                ad: { id: 'ad1', video_url: 'about:blank', rewards: { view: 2, more: 0 } },
+                tokens: { view_token: 'view-token', more_token: 'more-token' },
+            });
+            return Response.json({});
+        });
+        vi.stubGlobal('fetch', request);
+    });
+
+    it('동의를 마쳤으면 상태를 읽은 토큰과 같은 토큰으로 한 번 발급한다', async () => {
+        auth.current = A;
+        render(<ShortformPlayer />);
+        await screen.findByLabelText('test ad');
+        expect(agreement.rpc).toHaveBeenCalledTimes(1);
+        expect(agreement.rpc.mock.calls[0][2]).toBe('token-a');
+        expect(issued()).toHaveLength(1);
+        expect(new Headers((issued()[0][1] as RequestInit).headers).get('Authorization')).toBe('Bearer token-a');
+    });
+
+    it('동의 전 회원이면 발급하지 않고 동의 화면으로 보내며 광고를 보이지 않는다', async () => {
+        auth.current = B;
+        agreement.states['token-b'] = { data: { user_id: 'user-b', agreed: false, terms: null, privacy: null }, error: null };
+        render(<ShortformPlayer />);
+        await settle();
+        expect(issued()).toHaveLength(0);
+        expect(agreement.redirect).toHaveBeenCalledTimes(1);
+        expect(screen.queryByLabelText('test ad')).toBeNull();
+        expect(screen.getByText('광고가 없습니다.')).toBeInTheDocument();
+    });
+
+    it('상태 조회가 권한 거절(FORBIDDEN)이면 발급하지 않고 동의 화면으로 보낸다', async () => {
+        auth.current = B;
+        agreement.states['token-b'] = { data: null, error: { code: '42501', message: 'permission denied' } };
+        render(<ShortformPlayer />);
+        await settle();
+        expect(issued()).toHaveLength(0);
+        expect(agreement.redirect).toHaveBeenCalledTimes(1);
+    });
+
+    it('상태를 읽지 못하면 발급하지 않고 광고 없음으로 둔다(오류는 한 번 기록)', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        auth.current = A;
+        agreement.states['token-a'] = { data: null, error: { message: 'FetchError: offline', code: '' } };
+        render(<ShortformPlayer />);
+        await settle();
+        expect(issued()).toHaveLength(0);
+        expect(agreement.redirect).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('광고가 없습니다.')).toBeInTheDocument();
+    });
+
+    it('상태가 다른 사용자의 것이면 발급하지 않는다', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        auth.current = A;
+        agreement.states['token-a'] = completeFor('user-b');
+        render(<ShortformPlayer />);
+        await settle();
+        expect(issued()).toHaveLength(0);
+    });
+
+    it('세션이 없으면 상태를 읽지도 발급하지도 않는다', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        auth.current = null;
+        render(<ShortformPlayer />);
+        await settle();
+        expect(agreement.rpc).not.toHaveBeenCalled();
+        expect(issued()).toHaveLength(0);
+        expect(error).toHaveBeenCalledTimes(1);
     });
 });

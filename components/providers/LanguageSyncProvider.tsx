@@ -6,10 +6,8 @@ import { useLanguageStore } from '@/stores/languageStore';
 import { Language, settings } from '@/config/settings';
 import { useGlobalLoading } from '@/contexts/GlobalLoadingContext';
 import { replaySignals } from '@/lib/sentry/replay/signals';
-import {
-  getConfirmedProfileUserId,
-  watchProfileConfirmation,
-} from '@/lib/supabase/auth-store-profile-confirmation';
+import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
+import { createMemberRequestDeadline, openMemberRequest, type MemberRequest } from '@/lib/supabase/member-request';
 type IdleCallback = () => void;
 
 const runWhenIdle = (callback: IdleCallback) => {
@@ -177,9 +175,9 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
             }
             
             // user_profiles.language 업데이트 (로그인한 사용자인 경우에만)
-            // 확인 기록을 잃어 쓰기를 멈췄으면 실패가 아니라 건너뛴 것이다.
-            let recordLost = false;
-            let stopWatch = () => {};
+            // 확인 기록을 잃어 쓰기를 멈췄거나 건너뛰었으면 실패가 아니다.
+            let member: MemberRequest | null = null;
+            let deadline: ReturnType<typeof createMemberRequestDeadline> | null = null;
             try {
               const { createBrowserSupabaseClient } = await import('@/lib/supabase/client');
               const supabase = createBrowserSupabaseClient();
@@ -206,29 +204,28 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
                   normalizedLanguage = 'zh-TW';
                 }
                 
-                // SDK 는 실제 전송 전에 세션을 await 한다. 판정 뒤나 그 틈에 기록이 지워지면 곧바로 중단한다.
-                const write = new AbortController();
-                stopWatch = watchProfileConfirmation(user.id, () => {
-                  recordLost = true;
-                  write.abort();
-                });
-                // 기록을 잃어 중단한 쓰기는 조용히 건너뛴다.
-                if (!recordLost) {
+                // 확인한 회원의 세션 토큰으로만 쓴다. 기록을 잃으면 곧바로 중단하고 조용히 건너뛴다.
+                // 세션 읽기나 SDK 의 토큰 await 가 끝나지 않아도 감시가 남지 않게 상한을 둔다.
+                deadline = createMemberRequestDeadline();
+                member = await openMemberRequest(supabase, user.id, { outer: deadline.signal });
+                if (member) {
                   const { error } = await (supabase as any)
                     .from('user_profiles')
                     .update({ language: normalizedLanguage })
                     .eq('id', user.id)
-                    .abortSignal(write.signal);
+                    .abortSignal(member.signal)
+                    .setHeader('Authorization', member.authorization);
 
-                  if (error && !recordLost) {
+                  if (error && !member.signal.aborted) {
                     console.warn('Failed to update user_profiles.language (device detection):', error);
                   }
                 }
               }
             } catch (error) {
-              if (!recordLost) console.warn('Failed to update user_profiles.language (device detection):', error);
+              if (!member?.signal.aborted) console.warn('Failed to update user_profiles.language (device detection):', error);
             } finally {
-              stopWatch();
+              member?.close();
+              deadline?.clear();
             }
           }
         }

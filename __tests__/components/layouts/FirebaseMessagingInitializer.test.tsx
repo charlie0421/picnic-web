@@ -41,8 +41,16 @@ vi.mock('firebase/messaging', () => ({
   onMessage: (...args: unknown[]) => onMessage(...(args as [])),
 }));
 
+vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal) =>
+  (await import('../../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
+
 import FirebaseMessagingInitializer from '@/components/layouts/FirebaseMessagingInitializer';
-import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  markProfileConfirmed,
+} from '@/lib/supabase/auth-store-profile-confirmation';
+import { activeWatches } from '../../helpers/profile-confirmation-watches';
 
 async function settle() {
   await act(async () => {
@@ -146,7 +154,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     expect(sentAuthorization).toEqual(['Bearer token-user-1']);
   });
 
-  it('세션의 사용자가 프로필과 다르면 등록하지 않는다', async () => {
+  it('세션의 사용자가 프로필과 다르면 등록하지 않고 확인 기록을 지운다', async () => {
     getSession.mockResolvedValueOnce(sessionOf('user-2'));
     markProfileConfirmed('user-1');
     auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
@@ -154,6 +162,19 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     await settle();
     expect(invoke).not.toHaveBeenCalled();
     expect(onAuthStateChange).not.toHaveBeenCalled();
+    expect(getConfirmedProfileUserId()).toBeNull();
+  });
+
+  it('세션을 읽는 사이 언마운트되면(세션 읽기가 끝나지 않아도) 등록하지 않고 감시를 남기지 않는다', async () => {
+    getSession.mockImplementationOnce(() => new Promise(() => {}));
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    const view = render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(getSession).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect(activeWatches.count).toBe(0);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   // 재로드가 403·503 이면 저장소 상태는 그대로이고 확인 기록만 지워진다(useAuth 값은 바뀌지 않는다).
@@ -314,6 +335,8 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0].headers).toEqual({ Authorization: 'Bearer token-user-1' });
       expect(onMessage).toHaveBeenCalledTimes(1);
+      // 등록 요청의 감시는 끝났다. 남은 것은 효과 수준의 감시 하나다.
+      expect(activeWatches.count).toBe(1);
     });
   });
 

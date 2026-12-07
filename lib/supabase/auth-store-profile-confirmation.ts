@@ -42,6 +42,20 @@ export function getConfirmedProfileUserId(): string | null {
   return confirmedUserId;
 }
 
+// 브라우저 세션이 이 탭의 사용자에게서 떠난 횟수(로그아웃·다른 사용자의 세션). 기록과 달리 다시 오르지 않아,
+// 진행 중인 프로필 요청이 그사이 세션이 바뀌었는지 응답 때 대조할 수 있다.
+let sessionEpoch = 0;
+
+export function getProfileConfirmationEpoch(): number {
+  return sessionEpoch;
+}
+
+/** 세션이 이 탭의 사용자에게서 떠났을 때 부른다. 기록이 이미 비어 있어도 세대를 올리고 기록을 지운다. */
+export function invalidateProfileConfirmation(): void {
+  sessionEpoch += 1;
+  setConfirmedUserId(null);
+}
+
 /** 기록이 실제로 바뀔 때 동기로 부른다. 반환값으로 구독을 끊는다. */
 export function subscribeProfileConfirmation(listener: () => void): () => void {
   listeners.add(listener);

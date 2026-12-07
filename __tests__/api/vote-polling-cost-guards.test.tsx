@@ -1,7 +1,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useVotePolling } from '@/components/client/vote/detail/useVotePolling';
-import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  markProfileConfirmed,
+} from '@/lib/supabase/auth-store-profile-confirmation';
+import { activeWatches } from '../helpers/profile-confirmation-watches';
 import {
   getBrowserSafeTimerDelayMs,
   getVotePollingDelayMs,
@@ -10,27 +15,34 @@ import {
 const supabaseMocks = vi.hoisted(() => {
   const votePickReturns = vi.fn();
   const votePickAbortSignal = vi.fn();
+  const votePickSetHeader = vi.fn();
   const votePickBuilder: Record<string, ReturnType<typeof vi.fn>> = {};
   votePickBuilder.select = vi.fn(() => votePickBuilder);
   votePickBuilder.eq = vi.fn(() => votePickBuilder);
   votePickBuilder.order = vi.fn(() => votePickBuilder);
   votePickBuilder.abortSignal = votePickAbortSignal.mockImplementation(() => votePickBuilder);
+  votePickBuilder.setHeader = votePickSetHeader.mockImplementation(() => votePickBuilder);
   votePickBuilder.returns = votePickReturns;
 
   return {
     authGetUser: vi.fn(),
+    // 개인 기록 읽기는 확인한 회원의 세션 토큰으로 고정한다(lib/supabase/member-request.ts).
+    authGetSession: vi.fn(),
     from: vi.fn(() => votePickBuilder),
     votePickAbortSignal,
+    votePickSetHeader,
     votePickReturns,
   };
 });
 
 vi.mock('@/lib/supabase/client', () => ({
   createBrowserSupabaseClient: () => ({
-    auth: { getUser: supabaseMocks.authGetUser },
+    auth: { getUser: supabaseMocks.authGetUser, getSession: supabaseMocks.authGetSession },
     from: supabaseMocks.from,
   }),
 }));
+vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal) =>
+  (await import('../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
 
 // 개인 투표 기록 읽기는 회원 프로필이 로드된 뒤에만 한다(PICNIC-3353 D12). 프로필은 인증 저장소에서 읽는다.
 const authStoreMocks = vi.hoisted(() => ({
@@ -111,6 +123,10 @@ describe('useVotePolling cost guards', () => {
     });
     supabaseMocks.authGetUser.mockResolvedValue({ data: { user: null }, error: null });
     supabaseMocks.votePickReturns.mockResolvedValue({ data: [], error: null });
+    supabaseMocks.authGetSession.mockReset().mockImplementation(async () => ({
+      data: { session: { user: { id: 'user-1' }, access_token: 'token-user-1' } },
+      error: null,
+    }));
     authStoreMocks.state = { userProfile: null };
     authStoreMocks.onRead = null;
     clearProfileConfirmation();
@@ -421,6 +437,7 @@ describe('useVotePolling cost guards', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(supabaseMocks.from).toHaveBeenCalledWith('vote_pick');
     expect(supabaseMocks.votePickAbortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(supabaseMocks.votePickSetHeader).toHaveBeenCalledWith('Authorization', 'Bearer token-user-1');
   });
 
   describe('PICNIC-3353 D12: 개인 투표 기록은 회원 프로필이 로드된 뒤에만 읽는다', () => {
@@ -485,6 +502,88 @@ describe('useVotePolling cost guards', () => {
       expect(supabaseMocks.from).toHaveBeenCalledTimes(1);
       expect(supabaseMocks.from).toHaveBeenCalledWith('vote_pick');
       expect(result.current.userVote).not.toBeNull();
+    });
+
+    // 기록과 상관없는 폴링 요청의 중단(시간 초과·숨김·새 요청)은 예전처럼 실패나 중단으로 센다.
+    // 'success' 는 기록을 잃어 개인 기록 읽기를 건너뛰거나 멈춘 경우뿐이다.
+    describe('개인 기록 읽기 중 폴링 요청 중단', () => {
+      // postgrest-js 처럼 신호가 중단될 때까지 답하지 않다가, 중단되면 error 로 돌려준다.
+      const answerOnlyOnAbort = () => {
+        const signal = supabaseMocks.votePickAbortSignal.mock.calls.at(-1)?.[0] as AbortSignal;
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve({
+            data: null,
+            error: { message: 'AbortError: aborted', details: '', hint: 'Request was aborted', code: '' },
+          }), { once: true });
+        });
+      };
+
+      beforeEach(() => {
+        supabaseMocks.authGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+        authStoreMocks.state = { userProfile: { id: 'user-1' } };
+        markProfileConfirmed('user-1');
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+      });
+
+      it('개인 기록 읽기 중 시간 초과면 실패로 세고 마감 뒤 새로고침을 다시 한다', async () => {
+        vi.setSystemTime(new Date('2026-09-26T00:00:00.000Z'));
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        supabaseMocks.votePickReturns.mockImplementationOnce(answerOnlyOnAbort);
+        const { result } = renderPolling({ vote: { ...baseVote, stop_at: '2026-09-26T00:00:00.500Z' } });
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(8500); });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(supabaseMocks.votePickReturns).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(result.current.pollingErrorCount).toBe(1);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      });
+
+      it('세션을 읽는 사이 시간 초과로 끊기면 개인 기록을 보내지 않고 실패로 센다', async () => {
+        let resolveSession: (value: unknown) => void = () => {};
+        supabaseMocks.authGetSession.mockImplementationOnce(
+          () => new Promise((resolve) => { resolveSession = resolve; }),
+        );
+        // 마감이 지난 투표라 스스로 폴링하지 않는다. 이 시험의 요청 하나만 본다.
+        vi.setSystemTime(new Date('2026-09-26T00:00:10.000Z'));
+        const { result } = renderPolling({ vote: { ...baseVote, stop_at: '2026-09-26T00:00:01.000Z' } });
+        await flushAsyncWork();
+        let outcome: unknown;
+        await act(async () => {
+          void result.current.updateVoteDataPolling().then((value) => { outcome = value; });
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        await act(async () => {
+          resolveSession({ data: { session: { user: { id: 'user-1' }, access_token: 'token-user-1' } }, error: null });
+          await Promise.resolve();
+        });
+        await flushAsyncWork();
+        expect(outcome).toBe('failed');
+        expect(supabaseMocks.from).not.toHaveBeenCalled();
+        expect(result.current.pollingErrorCount).toBe(1);
+      });
+
+      it('개인 기록 읽기 중 숨김으로 끊기면 이번 차례는 중단이다(성공이 아니다)', async () => {
+        supabaseMocks.votePickReturns.mockImplementationOnce(answerOnlyOnAbort);
+        const { result } = renderPolling();
+        await flushAsyncWork();
+        let outcome: unknown;
+        await act(async () => {
+          void result.current.updateVoteDataPolling().then((value) => { outcome = value; });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(supabaseMocks.votePickReturns).toHaveBeenCalledTimes(1);
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        await flushAsyncWork();
+        expect(outcome).toBe('aborted');
+        expect(result.current.pollingErrorCount).toBe(0);
+        expect(result.current.userVote).toBeNull();
+      });
     });
 
     // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 이 mock 은 그 틈을 둔 뒤
@@ -569,8 +668,48 @@ describe('useVotePolling cost guards', () => {
         await flushAsyncWork();
 
         expect(sent).toHaveLength(1);
+        expect(supabaseMocks.votePickSetHeader).toHaveBeenCalledWith('Authorization', 'Bearer token-user-1');
         expect(result.current.userVote).not.toBeNull();
         expect(result.current.connectionQuality.consecutiveErrors).toBe(0);
+        expect(activeWatches.count).toBe(0);
+      });
+
+      it('틈에서 기록을 잃어도 폴링 요청 자체는 중단하지 않는다', async () => {
+        await pollOnce();
+        const pollSignal = vi.mocked(fetch).mock.calls[0]?.[1]?.signal as AbortSignal;
+        const memberSignal = supabaseMocks.votePickAbortSignal.mock.calls.at(-1)?.[0] as AbortSignal;
+        act(() => { clearProfileConfirmation('user-1'); });
+        expect(memberSignal.aborted).toBe(true);
+        expect(pollSignal.aborted).toBe(false);
+        await act(async () => { openGap(); });
+        await flushAsyncWork();
+      });
+
+      it('세션이 다른 사용자면 vote_pick 을 보내지 않고 확인 기록을 지우며, 이번 차례는 성공이다', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        supabaseMocks.authGetSession.mockImplementation(async () => ({
+          data: { session: { user: { id: 'user-2' }, access_token: 'token-user-2' } },
+          error: null,
+        }));
+        const { result } = await pollOnce();
+        await flushAsyncWork();
+
+        expect(supabaseMocks.from).not.toHaveBeenCalled();
+        expect(getConfirmedProfileUserId()).toBeNull();
+        expect(error).not.toHaveBeenCalled();
+        expect(result.current.pollingErrorCount).toBe(0);
+        expect(result.current.voteItems.map((item) => item.id)).toEqual([7]);
+        expect(activeWatches.count).toBe(0);
+      });
+
+      it('세션을 기다리는 사이 폴링 요청이 중단되면(숨김) 감시를 남기지 않고 보내지 않는다(m1)', async () => {
+        supabaseMocks.authGetSession.mockImplementation(() => new Promise(() => {}));
+        await pollOnce();
+        expect(activeWatches.count).toBe(1);
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        expect(activeWatches.count).toBe(0);
+        expect(supabaseMocks.from).not.toHaveBeenCalled();
       });
     });
   });

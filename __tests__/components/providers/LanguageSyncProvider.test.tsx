@@ -4,11 +4,16 @@ import { act, render } from '@testing-library/react';
 const setCurrentLang = vi.fn();
 const setLanguageReady = vi.fn();
 const getUser = vi.fn<() => Promise<{ data: { user: { id: string } | null } }>>(async () => ({ data: { user: null } }));
-// postgrest-js 처럼 eq 뒤에 abortSignal 을 붙일 수 있고, 어느 단계에서든 await 할 수 있다.
+// 쓰기는 확인한 회원의 세션 토큰으로 고정한다(lib/supabase/member-request.ts).
+const getSession = vi.fn();
+const sessionOf = (id: string) => ({ data: { session: { user: { id }, access_token: `token-${id}` } } });
+// postgrest-js 처럼 eq 뒤에 abortSignal·setHeader 를 붙일 수 있고, 어느 단계에서든 await 할 수 있다.
 type UpdateResult = { error: unknown };
+const pinnedAuthorization: string[] = [];
 const resolvedUpdate = () => {
-  const builder = {
+  const builder: Record<string, any> = {
     abortSignal: vi.fn((_signal: AbortSignal) => builder),
+    setHeader: vi.fn((name: string, value: string) => { if (name === 'Authorization') pinnedAuthorization.push(value); return builder; }),
     then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
       Promise.resolve<UpdateResult>({ error: null }).then(done, fail),
   };
@@ -37,7 +42,7 @@ vi.mock('@/stores/languageStore', () => ({
   }),
 }));
 vi.mock('@/lib/supabase/client', () => ({
-  createBrowserSupabaseClient: () => ({ auth: { getUser }, from: fromTable }),
+  createBrowserSupabaseClient: () => ({ auth: { getUser, getSession }, from: fromTable }),
 }));
 // PICNIC-3353 D12: 프로필 언어 쓰기는 회원 프로필이 로드됐을 때(동의한 회원)만 한다.
 // 기본값은 기존 시나리오의 사용자(synthetic-user)가 동의해 프로필이 로드된 상태다.
@@ -54,8 +59,17 @@ vi.mock('@/lib/supabase/auth-store', () => ({
   },
 }));
 
+vi.mock('@/lib/supabase/auth-store-profile-confirmation', async (importOriginal) =>
+  (await import('../../helpers/profile-confirmation-watches')).withWatchCounting(await importOriginal()));
+
 import { LanguageSyncProvider } from '@/components/providers/LanguageSyncProvider';
-import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
+import { activeWatches } from '../../helpers/profile-confirmation-watches';
+import { MEMBER_REQUEST_DEADLINE_MS } from '@/lib/supabase/member-request';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  markProfileConfirmed,
+} from '@/lib/supabase/auth-store-profile-confirmation';
 
 const clearLocaleCookie = () => {
   document.cookie = 'locale=; path=/; max-age=0';
@@ -146,7 +160,7 @@ it('cancels an obsolete idle decision after hydration changes the current langua
 });
 
 describe('first-visit preference persistence and idle cleanup', () => {
-  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); clearLocaleCookie(); globalLoading=false; translationLoading=false; currentLanguage='en'; getUser.mockResolvedValue({data:{user:null}}); loadedProfile={id:'synthetic-user'}; clearProfileConfirmation(); });
+  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); clearLocaleCookie(); globalLoading=false; translationLoading=false; currentLanguage='en'; getUser.mockResolvedValue({data:{user:null}}); loadedProfile={id:'synthetic-user'}; clearProfileConfirmation(); pinnedAuthorization.length=0; getSession.mockReset().mockImplementation(async () => sessionOf('synthetic-user')); });
   it('does not write user_profiles.language before the member profile is loaded (PICNIC-3353 D12)', async () => {
     vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
     getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
@@ -230,7 +244,37 @@ describe('first-visit preference persistence and idle cleanup', () => {
     currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     expect(document.cookie).toContain('locale=ko'); expect(setCurrentLang).not.toHaveBeenCalled();
-    expect(fromTable).toHaveBeenCalledWith('user_profiles'); expect(updateProfile).toHaveBeenCalledWith({language:'ko'}); view.unmount();
+    expect(fromTable).toHaveBeenCalledWith('user_profiles'); expect(updateProfile).toHaveBeenCalledWith({language:'ko'});
+    expect(pinnedAuthorization).toEqual(['Bearer token-synthetic-user']); view.unmount();
+  });
+  it('does not write and clears the confirmation when the session belongs to another user', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    getSession.mockImplementation(async () => sessionOf('other-user'));
+    markProfileConfirmed('synthetic-user');
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(document.cookie).toContain('locale=ko');
+    expect(fromTable).not.toHaveBeenCalled();
+    expect(getConfirmedProfileUserId()).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    view.unmount();
+  });
+  it('releases the confirmation watch after the deadline when the session read never settles (m1)', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    getSession.mockImplementation(() => new Promise(() => {}));
+    markProfileConfirmed('synthetic-user');
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(activeWatches.count).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(MEMBER_REQUEST_DEADLINE_MS); });
+    expect(activeWatches.count).toBe(0);
+    expect(fromTable).not.toHaveBeenCalled();
+    view.unmount();
   });
   it.each(['en','ko'])('preserves the no-op when %s matches both initial and settled language', async language => {
     currentLanguage=language; vi.spyOn(window.navigator,'language','get').mockReturnValue(language);
@@ -263,14 +307,16 @@ describe('first-visit preference persistence and idle cleanup', () => {
       markProfileConfirmed('synthetic-user');
       updateProfile.mockImplementationOnce((values: Record<string, string>) => {
         let signal: AbortSignal | undefined;
+        let authorization = '';
         const builder = {
           abortSignal: vi.fn((next: AbortSignal) => { signal = next; return builder; }),
+          setHeader: vi.fn((name: string, value: string) => { if (name === 'Authorization') authorization = value; return builder; }),
           then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
             (async (): Promise<UpdateResult> => {
               reachedGap = true;
               await new Promise<void>((resolve) => { openGap = resolve; });
               if (signal?.aborted) return { error: { message: 'AbortError: aborted', code: '' } };
-              sent.push(values);
+              sent.push({ ...values, authorization });
               return { error: null };
             })().then(done, fail),
         };
@@ -300,7 +346,7 @@ describe('first-visit preference persistence and idle cleanup', () => {
       const view=render(<LanguageSyncProvider initialLanguage="en">child</LanguageSyncProvider>);
       await act(async () => { await vi.advanceTimersByTimeAsync(600); });
       await act(async () => { openGap(); await vi.advanceTimersByTimeAsync(0); });
-      expect(sent).toEqual([{language:'ko'}]);
+      expect(sent).toEqual([{language:'ko', authorization:'Bearer token-synthetic-user'}]);
       expect(setLanguageReady).toHaveBeenLastCalledWith(true);
       view.unmount();
     });
