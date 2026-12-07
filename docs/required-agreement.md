@@ -15,7 +15,7 @@
 1. **화면 판정(미들웨어)**: `middleware.ts` 가 로그인한 화면 요청(면제 경로 제외, 4절)의 상태를 읽고 `lib/required-agreement/page-gate.ts` 의 `decidePageGate` 로 판정한다.
    - 상태 조회는 탈퇴 확인(`user_profiles.deleted_at`)과 함께 보낸다. 탈퇴 판정이 먼저다. 탈퇴 계정에는 동의 판정을 하지 않는다.
    - 미들웨어 matcher 는 `/api/` 를 제외한다. 그래서 API 는 아래 2번이 맡는다.
-2. **회원 API 판정**: 회원 API 는 `lib/required-agreement/server.ts` 의 `requireAgreementForUser(supabase, userId)` 를 직접 부른다. 결과가 `null` 이면 통과다. 아니면 그 응답을 그대로 돌려준다.
+2. **회원 API 판정**: 회원 API 는 `lib/required-agreement/server.ts` 의 `requireAgreementForUser(supabase, userId)` 를 직접 부른다. 결과가 `null` 이면 통과다. 아니면 그 응답을 그대로 돌려준다. 상태 RPC 가 5초(`AGREEMENT_READ_TIMEOUT_MS`) 안에 답하지 않으면 결과는 503 `REQUIRED_AGREEMENT_UNAVAILABLE` 이다.
 3. **서버 액션**: 서버 액션은 페이지 주소로 가는 POST 다.
    - 첫째 층: 미들웨어가 GET·HEAD 가 아닌 요청에 먼저 JSON 403/503 으로 답한다. 이때 액션은 실행되지 않는다.
    - 둘째 층: 액션도 `requireAgreementForUser` 를 부르고, 거절이면 `{ error, code }` 를 돌려준다(`app/actions/qna.ts`, `lib/payment/portone-hosted/review-window.ts`).
@@ -53,14 +53,24 @@
 | `unavailable`·`session-expired` | 회원 경로: 307 → `…?returnTo=…&reason=unavailable`. 공개 경로: 통과 | 503 `REQUIRED_AGREEMENT_UNAVAILABLE` |
 
 - `returnTo` 는 `safeReturnPath` 를 통과한 같은 사이트 경로만 싣는다. 외부 URL, `//`, 백슬래시, 제어 문자, `/api`, `/_next`, 면제 경로, 2048자 초과(인코딩한 길이 포함)는 기본값 `/{lang}` 로 바뀌고 생략된다.
-- **Auth 일시 장애**: `getClaims` 가 사용자를 주지 않았는데 세션 쿠키가 있고 오류가 일시 장애이면(`AuthRetryableFetchError`, 상태 0·408·429·5xx), 미들웨어는 `unavailable` 로 판정한다(`claimsFailureGate`). 세션 쿠키가 없거나 다른 오류이면 로그인하지 않은 요청으로 통과한다.
-- **조회 시간 제한**: `middleware.ts` 의 `AGREEMENT_GATE_TIMEOUT_MS = 2000` (2초). 이 안에 상태를 읽지 못하면 `unavailable` 이다.
+- **사용자를 확인하지 못한 요청**: 세션 쿠키가 있는데 `getClaims` 가 사용자를 주지 않으면, 미들웨어는 로그아웃이 확실할 때만 로그인하지 않은 요청으로 통과시킨다(`claimsFailureGate`, `isDefinitelySignedOut`). 로그아웃이 확실한 경우는 다음 셋이다.
+  - `getClaims` 가 오류 없이 사용자도 주지 않았다.
+  - 오류 이름이 `AuthSessionMissingError` 또는 `AuthInvalidJwtError` 다.
+  - 오류의 상태 코드가 408·429 를 뺀 4xx 다(거절된 refresh token 등).
+
+  그 밖의 결과는 `unavailable` 로 판정한다. 던져진 예외, 상태 코드 없는 오류, `AuthUnknownError`, `AuthRetryableFetchError`, 5xx 가 여기에 든다. 통과시키면 회원 화면이 서버에서 사용자를 다시 읽어 동의 확인 없이 그릴 수 있기 때문이다. 세션 쿠키가 없는 요청은 이 변경 전과 같이 통과한다.
+- **조회 시간 제한**: 미들웨어는 2초(`middleware.ts` 의 `AGREEMENT_GATE_TIMEOUT_MS`), 회원 API 는 5초(`server.ts` 의 `AGREEMENT_READ_TIMEOUT_MS`)다. 이 안에 상태를 읽지 못하면 `unavailable` 이다.
+- **차트 호스트(`chart.picnic.fan`)**: 미들웨어의 차트 호스트 분기가 화면 판정보다 먼저 답한다. 그래서 이 호스트의 차트 화면(`/{lang}/charts`, `/{lang}/charts/business`, `/{lang}/charts/artists`)에는 화면 판정이 없다.
+  - 차트 화면은 서버에서 세션을 읽지 않는다. 회원 전용 캠페인 자료는 `/api/kpop-chart/fandom` 이 판정한 뒤에만 준다.
+  - 이 호스트는 차트 화면이 아닌 화면 요청을 `www.picnic.fan` 의 같은 경로로 보낸다. 동의 화면 요청도 그렇게 간다.
 - Supabase 환경 변수가 없으면 미들웨어는 판정하지 않고 통과한다.
 
 ## 5. 새 경로를 만들 때
 
 1. 새 `app/api/**/route.ts` 와 새 `'use server'` 모듈은 `lib/required-agreement/route-inventory.ts` 의 `ROUTE_INVENTORY` 에 한 줄씩 등록한다. 분류는 `MEMBER`, `SETTLEMENT`, `SELF_RIGHTS`, `PUBLIC`, `INTERNAL` 중 하나이고, 이유를 적는다. 등록하지 않으면 `__tests__/required-agreement/route-inventory.test.ts` 가 실패한다.
 2. `MEMBER` 경로는 인증과 탈퇴 확인 바로 뒤, 업무 조회·쓰기·외부 호출 앞에서 `requireAgreementForUser` 를 부른다. 판정이 다른 파일에 있으면 `gateIn` 에 그 파일을 적는다. `MEMBER` 가 아닌 경로는 이 함수를 부르지 않는다.
+   - 공개 분기와 회원 분기가 함께 있는 경로는 `MEMBER` 로 등록하고 회원 분기에서만 판정한다. 회원 분기는 `auth.getUser()` 로 사용자를 확인한 뒤 판정한다. 공개 분기는 상태 RPC 를 부르지 않는다(`app/api/kpop-chart/fandom/route.ts`).
+   - 사용자를 확인하지 못했을 때 로그아웃이 확실하면(`isDefinitelySignedOut`) 그 경로의 기존 비로그인 응답으로 답한다. 확실하지 않으면(Auth 장애 등) 일시 오류(503)로 답한다. 두 경우 모두 상태 RPC 와 업무 조회를 부르지 않는다.
 3. 서버에서 세션을 읽어 회원 정보를 응답에 싣는 새 화면(page·layout)은 `/mypage` 아래에 둔다. 공개 경로에 두어야 하면 `__tests__/required-agreement/member-page-inventory.test.ts` 의 `PUBLIC_SESSION_EXCEPTIONS` 에 이유와 함께 추가한다. 이유는 회원 정보를 응답에 싣지 않는 근거여야 한다.
 4. 새 `page.tsx` 는 `scripts/rendering-modes.js` 에 항목을 추가한다.
 5. 판정을 거치는 엔드포인트를 브라우저에서 새로 부르면 `lib/required-agreement/handle-required-agreement.ts` 를 쓴다.
@@ -75,9 +85,18 @@
 - 체크박스 두 개(이용약관, 개인정보 처리방침)는 해제 상태로 시작한다. 두 값이 모두 `true` 일 때만 제출한다.
 - 제출 직전에 저장된 세션을 다시 읽는다. 계정이 바뀌었거나 로그아웃했으면 제출하지 않는다.
 - 제출 응답이 동의 완료이면 상태를 따로 다시 읽는다. 두 결과가 같을 때만 저장으로 본다. 결과를 확인하지 못하면 저장됐다고도, 실패했다고도 단정하지 않고 다시 시도 버튼을 보여 준다.
+- 화면이 저장된 세션을 읽는 데에는 10초의 시간 제한이 있다(`lib/required-agreement/browser-identity.ts` 의 `readBrowserIdentity`). 화면은 상태 조회, 제출, 본인 탈퇴 앞에서 세션을 읽는다.
+  - 첫 조회나 다시 시도에서 시간을 넘기면 조회 실패 상태(다시 시도)다.
+  - 제출 앞에서 시간을 넘기면 화면은 아무것도 보내지 않고 조회 실패 상태를 보여 준다.
+  - 본인 탈퇴 앞에서 시간을 넘기면 화면은 아무것도 보내지 않고 탈퇴 실패 문구를 보여 준다.
+- 브라우저의 RPC 호출에는 시간 제한이 있다(`lib/required-agreement/browser-transport.ts`). 상태 조회는 10초, 제출은 15초다.
+  - 상태 조회가 시간을 넘기면 조회 실패 상태(다시 시도)다.
+  - 제출이나 제출 뒤의 재조회가 시간을 넘기면 결과를 확인하지 못한 경우와 같다.
+  - 웹은 제출을 자동으로 다시 보내지 않는다.
 - 저장을 확인하면 `returnTo` 의 안전한 같은 사이트 경로로 하드 이동한다(`window.location.replace`). 미들웨어가 다시 판정한다.
 - 창 포커스, 화면 표시(`visibilitychange`), 뒤로 가기 캐시 복원(`pageshow`) 때 세션을 다시 읽는다. 계정이 바뀌었으면 입력을 버리고 새 계정의 상태를 읽는다. 로그아웃했으면 로그인 화면으로 간다.
 - `reason` 매개변수가 있으면 상태가 동의 완료여도 자동으로 돌아가지 않는다. `계속하기` 버튼을 보여 준다. 미들웨어만 실패하는 동안 자동 왕복을 막는다.
+- 화면의 상태 조회가 실패하면 다시 시도와 로그아웃을 제공한다. 화면이 세션의 계정을 확인했으면 약관·개인정보 처리방침 링크와 본인 탈퇴도 제공한다. 이 상태에서는 동의 양식을 보여 주지 않는다.
 - 화면의 상태 조회가 권한 거절(`42501`)이면 로그아웃만 제공한다. 로그아웃은 기존 `useLogout` 을 쓴다.
 
 본인 탈퇴: `POST /api/account/self-delete` (`app/api/account/self-delete/route.ts`). 동의 전에도 열려 있고 동의 상태를 보지 않는다. 화면은 안내 확인 체크박스와 탈퇴 버튼의 두 단계로 요청한다. 서버는 다음 순서로 확인한다.
@@ -91,7 +110,13 @@
 7. 결제 심사 계정(심사 사용자 id, 또는 `PORTONE_REVIEW_LOGIN_EMAIL` 과 같은 이메일)은 403 `SELF_DELETE_NOT_ALLOWED`.
 8. `delete-user` Edge Function 을 사용자 본인의 Bearer 토큰으로 부른다. 성공이면 200 `{ success: true }`.
 
-응답은 `Set-Cookie` 를 싣지 않고, 서버는 `signOut` 하지 않는다. 늦은 응답이 같은 브라우저의 다른 계정 세션을 지우지 않게 하기 위해서다. 로컬 세션은 화면이 같은 세션일 때만 지운다.
+응답은 `Set-Cookie` 를 싣지 않고, 서버는 `signOut` 하지 않는다. 늦은 응답이 같은 브라우저의 다른 계정 세션을 지우지 않게 하기 위해서다.
+
+탈퇴가 성공하면 화면이 로컬 세션을 정리한다(`lib/required-agreement/browser-identity.ts` 의 `clearSessionIfCurrent`).
+
+- 화면은 세션 쿠키를 읽고, 탈퇴한 계정의 같은 세션(사용자 id 와 `session_id`)일 때만 지운다. 비교와 삭제는 한 번의 동기 처리다. SDK 의 `signOut` 은 부르지 않는다.
+- 쿠키를 지웠거나 세션 쿠키가 없거나 읽을 수 없으면 로그인 화면으로 하드 이동한다.
+- 다른 계정이나 다른 세션이 저장돼 있으면 쿠키를 지우지 않고 로그인 화면으로 보내지도 않는다. 화면은 저장된 세션의 상태를 다시 읽는다.
 
 ## 7. 출시 전 확인
 
@@ -104,10 +129,15 @@
 
 - 브라우저가 Supabase 를 직접 부르는 요청과 `/supabase-proxy` 요청은 웹이 판정하지 않는다. 이 차단은 공용 서버(Supabase) 단계의 몫이다.
 - 결제 정산 경로(`SETTLEMENT`)는 막지 않는다. 그래서 회원이 PayPal 에서 직접 만든 주문도 `/api/payment/paypal/capture-order` 로 정산될 수 있다.
-- FCM 토큰 등록과 프로필 언어 저장은 회원 프로필(`/api/user/profile` 200)이 로드됐을 때만 한다.
+- 브라우저가 Supabase 로 회원 본인 자료를 직접 읽거나 쓰는 동작은 회원 프로필(`/api/user/profile` 200)이 로드됐을 때만 한다. FCM 토큰 등록, 프로필 언어 저장, 투표 상세 화면의 본인 투표 기록(`vote_pick`) 조회가 여기에 든다.
   - 프로필 로드가 한 번 실패하면 FCM 등록은 프로필이 다시 로드될 때(다음 페이지 로드)까지 기다린다.
+  - FCM 등록 요청은 확인한 세션의 액세스 토큰을 `Authorization` 헤더에 고정한다. 확인 뒤에 다른 탭에서 계정이 바뀌어도 바뀐 계정으로 등록하지 않는다.
+  - 투표 상세 화면은 프로필이 로드된 뒤의 폴링부터 본인 투표 기록을 읽는다. 그 전에는 공개 집계만 갱신한다.
+  - 개발 환경(`NODE_ENV=development`)의 대체 프로필은 `/api/user/profile` 이 동의 판정으로 거절했을 때(`REQUIRED_AGREEMENT_UNAVAILABLE`, `UNAUTHORIZED`) 만들지 않는다(`lib/supabase/auth-store-profile.ts`).
   - 기기 언어 저장은 `locale` 쿠키가 없는 첫 방문에만 시도한다. 그때 프로필이 없으면 저장을 건너뛰고, 쿠키가 이미 생겨 다시 시도하지 않는다. 회원이 언어를 바꿀 때의 저장은 그 시점에 프로필이 로드돼 있을 때만 한다.
 - 로그인한 화면 요청마다 상태 RPC 가 한 번 더 나간다. 면제 경로와 화면이 아닌 경로는 제외한다.
+- 미들웨어의 탈퇴 확인 조회(`user_profiles.deleted_at`)에는 시간 제한이 없다. 이 변경 전부터 있던 동작이다. postgrest-js 는 네트워크 오류와 503·520 응답에 GET 을 다시 보낸다(대기 1·2·4초). 그 동안 화면 응답이 늦어질 수 있다.
+- 본인 탈퇴는 `delete-user` Edge Function(picnic-supabase)의 토큰 검증에 의존한다. `delete-user` 는 사용자 토큰을 프로젝트의 대칭 JWT 비밀 값(HS256)으로 검증한다. 2026-12-08 운영 로그에서 사용자 토큰은 모두 HS256 이었다. 프로젝트가 비대칭 서명 키(ES256 등)로 바꾸면 `delete-user` 가 사용자 토큰을 거절한다. 그러면 웹과 앱의 본인 탈퇴가 실패한다. 서명 키를 바꾸기 전에 `delete-user` 의 검증 방식을 먼저 바꾼다.
 
 ## 9. 되돌리기
 
