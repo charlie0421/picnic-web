@@ -9,7 +9,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useGlobalLoading } from '@/contexts/GlobalLoadingContext';
 import { useTranslations } from '@/hooks/useTranslations';
 import { useUnreadNotificationCount } from '@/hooks/useUnreadNotificationCount';
-import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
+import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
 import NavigationLink from '@/components/client/NavigationLink';
 import { DefaultAvatar, ProfileImageContainer } from '@/components/ui/ProfileImageContainer';
 import LanguageSelector from './LanguageSelector';
@@ -30,7 +30,9 @@ const Header: React.FC = () => {
   const [canScrollRight, setCanScrollRight] = useState(false);
   // 관리자만 센다. 계정을 바꾼 직후에는 이전 계정의 프로필이 남아 있을 수 있다.
   // 개발 환경 가짜 프로필은 동의 증거가 아니므로 API 가 확인한 프로필일 때만 읽는다.
-  const isOwnProfile = !!user && userProfile?.id === user.id && getConfirmedProfileUserId() === user.id;
+  // 재로드 실패는 기록만 지우므로 구독해서 다시 그린다.
+  const confirmedProfileUserId = useConfirmedProfileUserId();
+  const isOwnProfile = !!user && userProfile?.id === user.id && confirmedProfileUserId === user.id;
   const unreadNotificationCount = useUnreadNotificationCount(isAdmin && isAuthenticated && isOwnProfile ? user.id : null);
   const [hasHydrated, setHasHydrated] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);

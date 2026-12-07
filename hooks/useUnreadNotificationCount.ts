@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { NotificationInboxService } from '@/lib/data-fetching/client/notification-service';
+import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
 
 const INTERVAL_MS = 30_000;
 // 탭이 돌아오면 visibilitychange 와 focus 가 함께 온다. 이 안에 온 focus 는 같은 일로 본다.
@@ -10,7 +11,9 @@ const FOCUS_GAP_MS = 1_000;
 /**
  * 읽지 않은 알림 수. 탭이 보이는 동안만 30초마다 센다.
  * 다시 보이거나 포커스를 받으면 바로 세고, 알림을 읽으면(`notification-read`) 다시 센다.
- * @param userId 셀 사람. null 이면 세지 않는다.
+ * 프로필을 확인한 회원만 센다(PICNIC-3353 D12). 확인 기록이 userId 를 가리키지 않으면
+ * 요청을 보내지 않고, 그 사이 기록이 지워졌으면 받은 답도 버린다.
+ * @param userId 셀 사람(확인 기록이 가리키는 본인). null 이면 세지 않는다.
  */
 export function useUnreadNotificationCount(userId: string | null): number {
   const [counted, setCounted] = useState<{ userId: string; count: number } | null>(null);
@@ -31,6 +34,8 @@ export function useUnreadNotificationCount(userId: string | null): number {
       // 답이 없는 요청은 다음 차례가 대신한다.
       if (pending && Date.now() - pending.at < INTERVAL_MS) return;
       drop();
+      // 재로드 실패는 기록만 지우고 다시 그리기는 늦게 온다. 요청 직전에 기록을 다시 본다.
+      if (getConfirmedProfileUserId() !== userId) return;
       const mine = { at: Date.now(), outdated: false, request: new AbortController() };
       pending = mine;
       let count: number | null = null;
@@ -42,6 +47,8 @@ export function useUnreadNotificationCount(userId: string | null): number {
       // 그사이 탭이 숨었거나, 다른 사람으로 바뀌었거나, 다음 차례가 대신했다
       if (pending !== mine) return;
       pending = null;
+      // 기다리는 사이 확인 기록이 지워졌으면 그 답을 저장하지 않는다
+      if (getConfirmedProfileUserId() !== userId) return;
       if (count !== null) setCounted({ userId, count });
       if (mine.outdated) refresh();
     };

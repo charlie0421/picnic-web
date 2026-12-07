@@ -24,6 +24,74 @@ vi.mock('@/lib/supabase/auth-store-auth', () => ({
 
 import { AuthStore } from '@/lib/supabase/auth-store';
 import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  markProfileConfirmed,
+  subscribeProfileConfirmation as subscribe,
+} from '@/lib/supabase/auth-store-profile-confirmation';
+
+describe('프로필 확인 기록 — 구독', () => {
+  const unsubscribers: (() => void)[] = [];
+  const listen = (listener: () => void = vi.fn()) => {
+    unsubscribers.push(subscribe(listener));
+    return listener;
+  };
+
+  beforeEach(() => clearProfileConfirmation());
+  afterEach(() => {
+    unsubscribers.splice(0).forEach((stop) => stop());
+    clearProfileConfirmation();
+  });
+
+  it('기록하면 구독자를 동기로 부르고, 지워도 부른다', () => {
+    const seen: (string | null)[] = [];
+    listen(() => seen.push(getConfirmedProfileUserId()));
+    markProfileConfirmed(U1);
+    expect(seen).toEqual([U1]);
+    clearProfileConfirmation(U1);
+    expect(seen).toEqual([U1, null]);
+    markProfileConfirmed(U1);
+    markProfileConfirmed(U2);
+    clearProfileConfirmation();
+    expect(seen).toEqual([U1, null, U1, U2, null]);
+  });
+
+  it('값이 바뀌지 않으면 부르지 않는다', () => {
+    const listener = listen();
+    clearProfileConfirmation();
+    clearProfileConfirmation(U1);
+    expect(listener).not.toHaveBeenCalled();
+    markProfileConfirmed(U1);
+    markProfileConfirmed(U1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    clearProfileConfirmation(U2);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+  });
+
+  it('구독을 끊으면 더 부르지 않는다', () => {
+    const listener = vi.fn();
+    const stop = subscribe(listener);
+    markProfileConfirmed(U1);
+    stop();
+    clearProfileConfirmation();
+    markProfileConfirmed(U2);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('예외를 던지는 구독자가 있어도 다음 구독자를 부르고 호출자에게 던지지 않는다', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    listen(() => { throw new Error('boom'); });
+    const next = listen();
+    expect(() => markProfileConfirmed(U1)).not.toThrow();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(() => clearProfileConfirmation()).not.toThrow();
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(getConfirmedProfileUserId()).toBeNull();
+    error.mockRestore();
+  });
+});
 
 const U1 = '11111111-2222-4333-8444-555555555555';
 const U2 = '66666666-7777-4888-9999-000000000000';

@@ -181,6 +181,15 @@ it('shows the agreement notice in place when the agreement screen cannot be open
     search = new URLSearchParams();
 });
 
+// 세션은 호스트마다 따로라 주 사이트가 다른 계정일 수 있다. 안내는 이 화면에 로그인한 계정이 동의해야 한다고 밝힌다.
+it.each(Object.keys(locales))('the agreement notice names where to agree, on the Picnic site or app (%s)', (file) => {
+    expect(locales[file].kpop_fandom.agreementRequired).toContain('Picnic');
+});
+it('the agreement notice says the account signed in here must agree (en, ko)', () => {
+    expect(en.kpop_fandom.agreementRequired).toContain('with the account that is signed in here');
+    expect(locales['../../../public/locales/ko.json'].kpop_fandom.agreementRequired).toContain('이 화면에 로그인한 계정으로');
+});
+
 it('keeps the forbidden text for a caller without campaign access', async () => {
     renderCampaignList(() => Response.json({ error: 'forbidden' }, { status: 403 }));
     await screen.findByText(en.kpop_fandom.forbidden, { exact: false });

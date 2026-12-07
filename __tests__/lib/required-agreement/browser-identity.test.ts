@@ -19,6 +19,8 @@ import { browserAgreementTransport } from '@/lib/required-agreement/browser-tran
 
 const USER_1 = '11111111-1111-4111-8111-111111111111';
 const USER_2 = '22222222-2222-4222-8222-222222222222';
+/** USER_1 의 앞 8자. 이메일도 이름도 없을 때 대체 이름에 쓴다. */
+const ID8 = USER_1.slice(0, 8);
 
 function jwt(claims: Record<string, unknown>) {
   const enc = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -113,7 +115,7 @@ describe('identityFromSession', () => {
 
     it('U+2060 과 공백뿐인 값은 건너뛴다', () => {
       expect(labelOf(withUser(null, { name: ' ⁠ ⁠ ', nickname: '팬' }))).toBe('팬');
-      expect(labelOf(withUser(null, { name: '⁠ ⁠' }))).toBeNull();
+      expect(labelOf(withUser(null, { name: '⁠ ⁠' }))).toBe(`ID ${ID8}`);
     });
 
     it('보이는 글자 사이의 결합 문자(ZWJ)는 그대로 둔다', () => {
@@ -130,7 +132,7 @@ describe('identityFromSession', () => {
       ['점자 빈칸 U+2800', '⠀'],
     ])('빈칸으로 보이는 문자뿐인 값은 건너뛴다: %s', (_title, name) => {
       expect(labelOf(withUser(null, { name, full_name: 'Fan' }))).toBe('Fan');
-      expect(labelOf(withUser(null, { name }))).toBeNull();
+      expect(labelOf(withUser(null, { name }))).toBe(`ID ${ID8}`);
     });
 
     it('유니코드 속성 정규식을 만들지 못하는 브라우저에서도 모듈이 열리고 이름을 돌려준다', async () => {
@@ -170,16 +172,85 @@ describe('identityFromSession', () => {
       ['user_metadata 없음', withUser(null)],
       ['user_metadata 가 객체가 아님', { ...withUser(null), user: { id: USER_1, email: null, user_metadata: 'name' } }],
       ['쓸 값 없음', withUser(null, { name: ' ', avatar_url: 'https://example.com/a.png' })],
-    ])('쓸 수 있는 값이 없으면 null (%s)', (_label, value) => {
-      expect(labelOf(value)).toBeNull();
+    ])('쓸 수 있는 값이 없고 제공자도 모르면 ID 와 사용자 id 앞 8자다 (%s)', (_label, value) => {
+      expect(labelOf(value)).toBe(`ID ${ID8}`);
     });
 
-    it('토큰만으로 만든 신원은 accountLabel 이 null 이고 key 는 그대로다', () => {
+    it('토큰만으로 만든 신원도 대체 이름을 갖고 key 는 그대로다', () => {
       const value = session();
       const fromToken = identityFromSession({ access_token: value.access_token });
-      expect(fromToken?.accountLabel).toBeNull();
+      expect(fromToken?.accountLabel).toBe(`ID ${ID8}`);
       expect(fromToken?.key).toBe(`${USER_1}:s1`);
       expect(fromToken?.key).toBe(identityFromSession(value)?.key);
+    });
+
+    describe('이메일도 이름도 없는 계정의 대체 이름(제공자 · 사용자 id 앞 8자)', () => {
+      const APPLE_USER = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+
+      /** 이메일 없는 세션. provider 는 session.user.app_metadata, claimProvider 는 토큰의 app_metadata 에 싣는다. */
+      function noEmail(options: {
+        provider?: unknown;
+        claimProvider?: unknown;
+        metadata?: Record<string, unknown>;
+        email?: string | null;
+      }) {
+        const claims: Record<string, unknown> = { sub: APPLE_USER, session_id: 's1' };
+        if ('claimProvider' in options) claims.app_metadata = { provider: options.claimProvider };
+        return {
+          access_token: jwt(claims),
+          user: {
+            id: APPLE_USER,
+            email: options.email ?? null,
+            ...('provider' in options ? { app_metadata: { provider: options.provider } } : {}),
+            ...(options.metadata ? { user_metadata: options.metadata } : {}),
+          },
+        };
+      }
+
+      it('Apple 제공자면 Apple · id 앞 8자다', () => {
+        expect(labelOf(noEmail({ provider: 'apple' }))).toBe('Apple · 1a2b3c4d');
+      });
+
+      it('제공자가 토큰 클레임에만 있어도 같다', () => {
+        expect(labelOf(noEmail({ claimProvider: 'apple' }))).toBe('Apple · 1a2b3c4d');
+      });
+
+      it.each([
+        ['google', 'Google'],
+        ['kakao', 'Kakao'],
+        ['wechat', 'WeChat'],
+      ])('정해진 제공자 이름만 쓴다: %s', (provider, name) => {
+        expect(labelOf(noEmail({ provider }))).toBe(`${name} · 1a2b3c4d`);
+      });
+
+      it.each([
+        ['목록에 없는 제공자', { provider: 'github' }],
+        ['제공자 없음', {}],
+        ['문자열이 아닌 제공자', { provider: 7 }],
+        ['Object 원형의 키', { provider: 'constructor' }],
+      ])('제공자를 모르면 ID · id 앞 8자이고 원래 문자열을 보이지 않는다: %s', (_title, options) => {
+        expect(labelOf(noEmail(options))).toBe('ID 1a2b3c4d');
+      });
+
+      it('세션의 제공자가 토큰 클레임보다 우선한다', () => {
+        expect(labelOf(noEmail({ provider: 'kakao', claimProvider: 'apple' }))).toBe('Kakao · 1a2b3c4d');
+      });
+
+      it('이메일이 있으면 이메일이 이긴다', () => {
+        expect(labelOf(noEmail({ provider: 'apple', email: 'fan@example.com', metadata: { name: 'Fan' } }))).toBe(
+          'fan@example.com',
+        );
+      });
+
+      it('보통 이름이 있으면 이름이 이긴다', () => {
+        expect(labelOf(noEmail({ provider: 'apple', metadata: { name: 'Fan' } }))).toBe('Fan');
+      });
+
+      it('자른 뒤 보이는 글자가 없는 값은 건너뛴다(앞 80자가 U+200B)', () => {
+        const name = `${'​'.repeat(80)}Fan`;
+        expect(labelOf(noEmail({ provider: 'apple', metadata: { name, full_name: 'Real' } }))).toBe('Real');
+        expect(labelOf(noEmail({ provider: 'kakao', metadata: { name } }))).toBe('Kakao · 1a2b3c4d');
+      });
     });
   });
 });

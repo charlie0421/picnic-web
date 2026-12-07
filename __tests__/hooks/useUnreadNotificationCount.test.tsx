@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ count: vi.fn() }));
 vi.mock('@/lib/data-fetching/client/notification-service', () => ({ NotificationInboxService: { getUnreadCount: mocks.count } }));
 
 import { useUnreadNotificationCount } from '@/hooks/useUnreadNotificationCount';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 let visibility: DocumentVisibilityState = 'visible';
 const setVisibility = (next: DocumentVisibilityState) => act(async () => { visibility = next; document.dispatchEvent(new Event('visibilitychange')); });
@@ -22,9 +23,12 @@ beforeEach(() => {
   visibility = 'visible';
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
   mocks.count.mockReset().mockResolvedValue(3);
+  // 헤더는 프로필을 확인한 회원만 넘긴다. 확인 기록이 그 회원을 가리키는 상태가 기본이다.
+  markProfileConfirmed('user-1');
 });
 afterEach(() => {
   cleanup();
+  clearProfileConfirmation();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -212,6 +216,7 @@ describe('useUnreadNotificationCount', () => {
     const finish: ((count: number) => void)[] = [];
     mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish.push(resolve); }));
     const { result, rerender } = await open('user-1');
+    markProfileConfirmed('user-2');
     rerender({ id: 'user-2' });
     await act(async () => { finish[1](1); });
     await act(async () => { finish[0](99); });
@@ -223,6 +228,7 @@ describe('useUnreadNotificationCount', () => {
     const { result, rerender } = await open('user-1');
     expect(result.current).toBe(3);
     mocks.count.mockImplementation(() => new Promise<number>(() => {}));
+    markProfileConfirmed('user-2');
     rerender({ id: 'user-2' });
     expect(result.current).toBe(0);
     await pass(0);
@@ -236,6 +242,38 @@ describe('useUnreadNotificationCount', () => {
     await pass(60_000);
     expect(result.current).toBe(0);
     expect(mocks.count).toHaveBeenCalledTimes(1);
+  });
+
+  // 재로드 실패는 기록만 지운다. 헤더가 다시 그려지기 전에 온 차례도 요청하지 않는다(PICNIC-3353 D12).
+  it('asks nothing more once the confirmation is cleared, even before the hook renders again', async () => {
+    const { result } = await open();
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    expect(result.current).toBe(3);
+    clearProfileConfirmation();
+    await pass(30_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await act(async () => { window.dispatchEvent(new CustomEvent('notification-read')); });
+    await pass(30_000);
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops an answer that arrives after the confirmation is cleared', async () => {
+    let finish: (count: number) => void = () => {};
+    mocks.count.mockImplementation(() => new Promise<number>((resolve) => { finish = resolve; }));
+    const { result } = await open();
+    expect(mocks.count).toHaveBeenCalledTimes(1);
+    clearProfileConfirmation();
+    await act(async () => { finish(5); });
+    expect(result.current).toBe(0);
+  });
+
+  it('keeps counting every 30 seconds while the confirmation names the user', async () => {
+    const { result } = await open();
+    mocks.count.mockResolvedValue(6);
+    await pass(30_000);
+    expect(mocks.count.mock.calls.map(([id]) => id)).toEqual(['user-1', 'user-1']);
+    expect(result.current).toBe(6);
   });
 
   it('stops after the header is gone', async () => {

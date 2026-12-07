@@ -108,7 +108,8 @@ export default function RequiredAgreementScreen() {
   );
 
   // 화면이 동작하는 계정과 계정 변경 안내. 다른 탭에서 계정을 바꾼 뒤에도 어느 계정인지 보이게
-  // required·unavailable 이 함께 쓴다. 이메일이 없는 소셜 계정은 이름을 보여 준다(글자로만 렌더링).
+  // required·unavailable 이 함께 쓴다. 이메일이 없으면 이름, 이름도 없으면 `제공자 · id 앞 8자`를
+  // 보여 준다(글자로만 렌더링). 세션에서 읽은 신원은 늘 값이 있다.
   const accountLine = identity?.accountLabel ? (
     <div className='rounded-lg bg-gray-50 px-3 py-2 text-sm'>
       <span className='text-gray-500'>{t('required_agreement_account_label')}</span>{' '}

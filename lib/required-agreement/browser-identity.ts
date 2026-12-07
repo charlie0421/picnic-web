@@ -26,8 +26,9 @@ export interface BrowserAgreementIdentity extends AgreementIdentity {
   /** 계정 이메일. */
   email: string | null;
   /**
-   * 화면에 보여 줄 계정 이름. 이메일, 없으면 user_metadata 의 이름. 없으면 null.
-   * 이메일을 공유하지 않은 소셜 로그인 계정도 어느 계정인지 보이게 한다. key 에는 쓰지 않는다.
+   * 화면에 보여 줄 계정 이름. 이메일, 없으면 user_metadata 의 이름, 둘 다 없으면 `제공자 · id 앞 8자`.
+   * identityFromSession 은 늘 값을 채운다. 다른 곳에서 만든 신원을 위해 null 을 남긴다.
+   * 이메일·이름이 없는 소셜 로그인 계정도 어느 계정인지 보이게 한다. key 에는 쓰지 않는다.
    */
   accountLabel: string | null;
 }
@@ -53,19 +54,47 @@ function invisibleCharsPattern(): RegExp | null {
   return invisibleChars;
 }
 
-function accountLabelOf(email: string | null, metadata: unknown): string | null {
-  if (email) return email;
+/** 대체 이름에 쓰는 제공자 표시 이름. 목록에 없는 제공자 문자열은 보여 주지 않는다. */
+const PROVIDER_NAMES: Record<string, string> = { google: 'Google', apple: 'Apple', kakao: 'Kakao', wechat: 'WeChat' };
+
+/** user_metadata 에서 보이는 글자가 있는 첫 이름. 없으면 null. */
+function metadataNameOf(metadata: unknown): string | null {
   if (typeof metadata !== 'object' || metadata === null) return null;
   for (const name of LABEL_METADATA_KEYS) {
     const raw = (metadata as Record<string, unknown>)[name];
     const value = typeof raw === 'string' ? raw.trim() : '';
-    // trim 이 못 지우는 U+200B 등만 남으면 빈 이름이 보인다. 판정에만 쓰고 표시값은 두어 이름 속 ZWJ 를 지킨다.
-    const pattern = invisibleCharsPattern();
-    if (!(pattern ? value.replace(pattern, '') : value)) continue;
     // 서로게이트 쌍을 가르지 않도록 코드 포인트로 자른다.
-    return Array.from(value).slice(0, ACCOUNT_LABEL_MAX).join('');
+    const shown = Array.from(value).slice(0, ACCOUNT_LABEL_MAX).join('');
+    // 자른 뒤의 값으로 판정한다. 앞부분이 U+200B 등으로 차 있으면 보이는 글자가 잘려 나간다.
+    // 판정에만 쓰고 표시값은 두어 이름 속 ZWJ 를 지킨다.
+    const pattern = invisibleCharsPattern();
+    if (!(pattern ? shown.replace(pattern, '') : shown)) continue;
+    return shown;
   }
   return null;
+}
+
+/**
+ * 화면에 보여 줄 계정 이름. 이메일, user_metadata 의 이름, `제공자 · id 앞 8자` 순서다.
+ * 운영에는 이메일도 이름도 없는 Apple 계정이 있어, 탈퇴 확인에서 대상 계정을 밝히려고 늘 값을 만든다.
+ */
+function accountLabelOf(email: string | null, metadata: unknown, provider: unknown, userId: string): string {
+  if (email) return email;
+  const name = metadataNameOf(metadata);
+  if (name) return name;
+  const id8 = userId.slice(0, 8);
+  const providerName =
+    typeof provider === 'string' && Object.prototype.hasOwnProperty.call(PROVIDER_NAMES, provider)
+      ? PROVIDER_NAMES[provider]
+      : null;
+  return providerName ? `${providerName} · ${id8}` : `ID ${id8}`;
+}
+
+/** app_metadata.provider 값. 객체가 아니면 undefined. */
+function providerOf(appMetadata: unknown): unknown {
+  return typeof appMetadata === 'object' && appMetadata !== null
+    ? (appMetadata as Record<string, unknown>).provider
+    : undefined;
 }
 
 type AuthClient = {
@@ -83,7 +112,7 @@ export function identityFromSession(session: unknown): BrowserAgreementIdentity 
   if (typeof session !== 'object' || session === null) return null;
   const value = session as {
     access_token?: unknown;
-    user?: { id?: unknown; email?: unknown; user_metadata?: unknown };
+    user?: { id?: unknown; email?: unknown; user_metadata?: unknown; app_metadata?: unknown };
   };
   const accessToken = value.access_token;
   if (typeof accessToken !== 'string' || accessToken.length === 0) return null;
@@ -97,7 +126,10 @@ export function identityFromSession(session: unknown): BrowserAgreementIdentity 
   // session_id 가 없으면 토큰마다 다른 신원으로 본다. 상태가 다른 세션으로 새지 않는다.
   const key = `${userId}:${sessionId ?? `token:${accessToken}`}`;
   const email = typeof value.user?.email === 'string' && value.user.email ? value.user.email : null;
-  const accountLabel = accountLabelOf(email, value.user?.user_metadata);
+  // 세션 사용자의 제공자가 없으면(토큰만 있는 경우 등) 토큰 클레임에서 읽는다.
+  const sessionProvider = providerOf(value.user?.app_metadata);
+  const provider = typeof sessionProvider === 'string' ? sessionProvider : providerOf(claims?.app_metadata);
+  const accountLabel = accountLabelOf(email, value.user?.user_metadata, provider, userId);
   return { key, userId, accessToken, sessionId, email, accountLabel };
 }
 

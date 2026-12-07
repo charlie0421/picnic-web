@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 
 const singlePortal = [
   { id: 'vote', path: '/vote', name: 'VOTE', isActive: true, should_login: false },
@@ -108,6 +108,21 @@ describe('Header', () => {
     render(<Header />);
     expect(mocks.unread.mock.calls.every(([userId]) => userId === asked)).toBe(true);
     expect(mocks.unread).toHaveBeenCalled();
+  });
+
+  // 재로드가 403·503 이면 저장소 상태는 그대로이고 확인 기록만 지워진다. 헤더는 그 변화로 다시 그려져야 한다.
+  it('stops counting when the confirmation is cleared without a change of the auth state, and counts again after it is set again', () => {
+    markProfileConfirmed('admin-1');
+    mocks.auth = { user: { id: 'admin-1' }, userProfile: { id: 'admin-1' }, isAuthenticated: true };
+    mockUseMenu.mockReturnValue({ isAdmin: true, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    expect(mocks.unread).toHaveBeenLastCalledWith('admin-1');
+
+    act(() => { clearProfileConfirmation('admin-1'); });
+    expect(mocks.unread).toHaveBeenLastCalledWith(null);
+
+    act(() => { markProfileConfirmed('admin-1'); });
+    expect(mocks.unread).toHaveBeenLastCalledWith('admin-1');
   });
 
   it.each([

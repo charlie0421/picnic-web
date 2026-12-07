@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { useAuth } from '@/lib/supabase/auth-provider';
 import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
+import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
 
 function runWhenIdle(callback: () => void) {
   if (typeof window === 'undefined') return;
@@ -22,9 +23,11 @@ export default function FirebaseMessagingInitializer() {
   // 프로필은 /api/user/profile 이 200 일 때만 로드되고, 그 경로는 동의 전 회원에게 403 이다.
   // 개발 환경 가짜 프로필은 같은 id 라도 증거가 아니므로 확인 기록으로 판정한다.
   // 저장소는 프로필을 넣기 전에 기록하므로 프로필이 들어온 렌더에서 기록이 이미 있다.
+  // 재로드 실패는 저장소 상태를 바꾸지 않고 기록만 지우므로 구독해서 다시 그린다(효과 정리가 cancelled 를 켠다).
   const { user, userProfile } = useAuth();
+  const confirmedProfileUserId = useConfirmedProfileUserId();
   const memberId =
-    user && userProfile && userProfile.id === user.id && getConfirmedProfileUserId() === user.id
+    user && userProfile && userProfile.id === user.id && confirmedProfileUserId === user.id
       ? user.id
       : null;
 
@@ -39,10 +42,12 @@ export default function FirebaseMessagingInitializer() {
     // 회원이 바뀌거나 로그아웃하면 진행 중인 이전 회원의 등록을 멈춘다.
     let cancelled = false;
     let unsubscribeMessage: (() => void) | null = null;
+    // 다시 그리기는 기록이 지워진 뒤에 온다. 권한 요청·등록 직전에 기록을 직접 다시 본다.
+    const stillConfirmed = () => getConfirmedProfileUserId() === memberId;
 
     const start = async () => {
       try {
-        if (cancelled) return;
+        if (cancelled || !stillConfirmed()) return;
         const [{ initializeApp, getApps }, messagingModule] = await Promise.all([
           import('firebase/app'),
           import('firebase/messaging'),
@@ -71,7 +76,7 @@ export default function FirebaseMessagingInitializer() {
         const swVersion = process.env.NEXT_PUBLIC_SW_VERSION || process.env.NEXT_PUBLIC_APP_VERSION || '1';
         const registration = await navigator.serviceWorker.register(`/firebase-messaging-sw.js?v=${swVersion}`);
 
-        if (cancelled) return;
+        if (cancelled || !stillConfirmed()) return;
         const permission = await Notification.requestPermission();
         if (permission !== 'granted') return;
 
@@ -92,7 +97,7 @@ export default function FirebaseMessagingInitializer() {
           // SDK 는 호출 시점에 세션을 다시 읽어 토큰을 붙인다. 그사이 다른 탭이 회원을 바꿔도
           // 확인한 회원으로만 등록되게 확인한 세션의 토큰을 직접 싣는다.
           const accessToken = session?.access_token;
-          if (!cancelled && session?.user?.id === memberId && accessToken) {
+          if (!cancelled && stillConfirmed() && session?.user?.id === memberId && accessToken) {
             await supabase.functions.invoke('register-push-token', {
               body: { platform: 'web', token },
               headers: { Authorization: `Bearer ${accessToken}` },

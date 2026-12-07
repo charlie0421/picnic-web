@@ -53,6 +53,10 @@ async function settle() {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  // clearAllMocks 는 앞 시험이 바꾼 구현(mockResolvedValue 등)을 되돌리지 않는다. 기본 구현으로 되돌린다.
+  getSession.mockReset().mockImplementation(async () => sessionOf('user-1'));
+  getToken.mockReset().mockImplementation(async () => 'fcm-token');
+  register.mockReset().mockImplementation(async () => ({}));
   sentAuthorization.length = 0;
   auth = { user: null, userProfile: null };
   clearProfileConfirmation();
@@ -149,6 +153,73 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     await settle();
     expect(invoke).not.toHaveBeenCalled();
     expect(onAuthStateChange).not.toHaveBeenCalled();
+  });
+
+  // 재로드가 403·503 이면 저장소 상태는 그대로이고 확인 기록만 지워진다(useAuth 값은 바뀌지 않는다).
+  it('등록을 시작한 뒤 권한을 묻기 전에 확인 기록이 지워지면 권한을 묻지 않고 등록하지 않는다', async () => {
+    let finishRegister: (value: object) => void = () => {};
+    register.mockImplementationOnce(() => new Promise<object>((resolve) => { finishRegister = resolve; }));
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(register).toHaveBeenCalledTimes(1);
+
+    act(() => { clearProfileConfirmation('user-1'); });
+    await act(async () => { finishRegister({}); });
+    await settle();
+
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('FCM 토큰을 기다리는 사이 확인 기록이 지워지면 register-push-token 을 부르지 않는다', async () => {
+    let finishToken: (token: string) => void = () => {};
+    getToken.mockImplementationOnce(() => new Promise<string>((resolve) => { finishToken = resolve; }));
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(getToken).toHaveBeenCalledTimes(1);
+
+    act(() => { clearProfileConfirmation('user-1'); });
+    await act(async () => { finishToken('fcm-token'); });
+    await settle();
+
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('확인 기록이 계속 있으면 확인한 세션의 토큰으로 한 번 등록한다', async () => {
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    await settle();
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith('register-push-token', {
+      body: { platform: 'web', token: 'fcm-token' },
+      headers: { Authorization: 'Bearer token-user-1' },
+    });
+  });
+
+  it('지워졌던 확인 기록이 성공한 재로드로 다시 남으면 다시 시작해 등록한다', async () => {
+    let finishRegister: (value: object) => void = () => {};
+    register.mockImplementationOnce(() => new Promise<object>((resolve) => { finishRegister = resolve; }));
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    act(() => { clearProfileConfirmation('user-1'); });
+    await act(async () => { finishRegister({}); });
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+
+    act(() => { markProfileConfirmed('user-1'); });
+    await settle();
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sentAuthorization).toEqual(['Bearer token-user-1']);
   });
 
   it('운영 빌드가 아니면 프로필이 있어도 시작하지 않는다', async () => {
