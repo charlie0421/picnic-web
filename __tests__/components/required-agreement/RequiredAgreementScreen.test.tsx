@@ -1,0 +1,407 @@
+/**
+ * PICNIC-3353 회원 웹 필수 약관 동의 화면.
+ *
+ * 체크박스 두 개는 기본 해제이고 둘 다 선택했을 때만 제출한다. 제출은 한 번에 하나다.
+ * 저장이 확인되면 안전한 같은 사이트 경로로 하드 이동한다. 계정이 바뀌면 입력을 버리고
+ * 현재 계정의 상태를 다시 읽으며, 이전 계정의 늦은 응답은 화면을 바꾸지 않는다.
+ */
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const readStatus = vi.fn();
+const submit = vi.fn();
+vi.mock('@/lib/required-agreement/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/required-agreement/client')>();
+  return { ...actual, createRequiredAgreementClient: () => ({ readStatus, submit }) };
+});
+
+const readBrowserIdentity = vi.fn();
+const signOutLocalIfCurrent = vi.fn();
+vi.mock('@/lib/required-agreement/browser-identity', () => ({
+  readBrowserIdentity: () => readBrowserIdentity(),
+  signOutLocalIfCurrent: (key: string) => signOutLocalIfCurrent(key),
+}));
+
+vi.mock('@/lib/required-agreement/browser-transport', () => ({
+  browserAgreementTransport: { rpc: vi.fn() },
+}));
+
+const logout = vi.fn();
+vi.mock('@/lib/auth/logout', () => ({ useLogout: () => logout }));
+
+vi.mock('@/stores/languageStore', () => ({
+  useLanguageStore: () => ({ t: (key: string) => key, currentLanguage: 'ko', isHydrated: true }),
+}));
+
+let search = new URLSearchParams();
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => search,
+  useParams: () => ({ lang: 'ko' }),
+  usePathname: () => '/ko/required-agreement',
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),
+}));
+
+import { RequiredAgreementError } from '@/lib/required-agreement/client';
+import RequiredAgreementScreen from '@/components/client/auth/required-agreement/RequiredAgreementScreen';
+
+const USER_1 = '11111111-1111-4111-8111-111111111111';
+const USER_2 = '22222222-2222-4222-8222-222222222222';
+const T = '2026-12-01T09:00:00.000Z';
+
+const identity = (userId = USER_1, sessionId = 's1', email = 'fan@example.com') => ({
+  key: `${userId}:${sessionId}`,
+  userId,
+  accessToken: `token-${userId}-${sessionId}`,
+  sessionId,
+  email,
+});
+const pending = (userId = USER_1) => ({ userId, agreed: false, terms: null, privacy: null });
+const agreed = (userId = USER_1) => ({ userId, agreed: true, terms: T, privacy: T });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const replace = vi.fn();
+const fetchMock = vi.fn();
+const originalLocation = window.location;
+
+function setSearch(params: Record<string, string>) {
+  search = new URLSearchParams(params);
+}
+
+async function renderRequired() {
+  render(<RequiredAgreementScreen />);
+  return screen.findByRole('checkbox', { name: 'required_agreement_terms_label' });
+}
+
+const termsBox = () => screen.getByRole('checkbox', { name: 'required_agreement_terms_label' });
+const privacyBox = () => screen.getByRole('checkbox', { name: 'required_agreement_privacy_label' });
+const submitButton = () => screen.getByRole('button', { name: 'required_agreement_submit' });
+
+beforeEach(() => {
+  setSearch({ returnTo: '/ko/vote/12?tab=a' });
+  readStatus.mockReset();
+  submit.mockReset();
+  readBrowserIdentity.mockReset();
+  signOutLocalIfCurrent.mockReset();
+  logout.mockReset();
+  replace.mockReset();
+  fetchMock.mockReset();
+  readBrowserIdentity.mockResolvedValue(identity());
+  readStatus.mockResolvedValue(pending());
+  signOutLocalIfCurrent.mockResolvedValue(true);
+  vi.stubGlobal('fetch', fetchMock);
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    writable: true,
+    value: { ...originalLocation, pathname: '/ko/required-agreement', search: '', replace },
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Object.defineProperty(window, 'location', { configurable: true, writable: true, value: originalLocation });
+});
+
+describe('RequiredAgreementScreen', () => {
+  it('처음에 두 체크박스는 해제이고, 둘 다 선택해야 제출 버튼이 켜진다', async () => {
+    await renderRequired();
+    expect(termsBox()).not.toBeChecked();
+    expect(privacyBox()).not.toBeChecked();
+    expect(submitButton()).toBeDisabled();
+
+    fireEvent.click(termsBox());
+    expect(submitButton()).toBeDisabled();
+    fireEvent.click(privacyBox());
+    expect(submitButton()).toBeEnabled();
+    expect(screen.getByText('fan@example.com')).toBeInTheDocument();
+  });
+
+  it('제출이 확인되면 안전한 복귀 경로로 하드 이동한다', async () => {
+    submit.mockResolvedValue(agreed());
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/vote/12?tab=a'));
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][0]).toMatchObject({ key: `${USER_1}:s1`, userId: USER_1 });
+    expect(submit.mock.calls[0][1]).toEqual({ termsAccepted: true, privacyAccepted: true });
+    expect(typeof submit.mock.calls[0][2]?.isCurrent).toBe('function');
+  });
+
+  it('returnTo 가 외부 주소이면 언어 기본 화면으로 간다', async () => {
+    setSearch({ returnTo: '//evil.example' });
+    submit.mockResolvedValue(agreed());
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko'));
+  });
+
+  it('제출 중에 다시 눌러도 제출은 한 번이고 입력이 잠긴다', async () => {
+    const pendingSubmit = deferred<ReturnType<typeof agreed>>();
+    submit.mockReturnValue(pendingSubmit.promise);
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+
+    const busyButton = screen.getByRole('button', { name: 'required_agreement_submitting' });
+    expect(busyButton).toBeDisabled();
+    fireEvent.click(busyButton);
+    expect(termsBox()).toBeDisabled();
+    expect(privacyBox()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'required_agreement_withdraw_link' })).toBeDisabled();
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    await act(async () => pendingSubmit.resolve(agreed()));
+    await waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+  });
+
+  it('제출 결과를 모르면 이동하지 않고 다시 시도를 보여 주며, 재확인이 동의 완료면 이동한다', async () => {
+    submit.mockRejectedValue(new RequiredAgreementError('OUTCOME_UNKNOWN'));
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+    fireEvent.click(submitButton());
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('required_agreement_error_outcome_unknown');
+    expect(replace).not.toHaveBeenCalled();
+
+    readStatus.mockResolvedValue(agreed());
+    fireEvent.click(screen.getByRole('button', { name: 'required_agreement_retry' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/vote/12?tab=a'));
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('동의 값 오류는 화면에 머물며 안내한다', async () => {
+    submit.mockRejectedValue(new RequiredAgreementError('INVALID'));
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+    fireEvent.click(submitButton());
+    expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_error_invalid');
+    expect(termsBox()).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('포커스에서 계정이 바뀌면 체크를 지우고 새 계정의 상태를 읽는다', async () => {
+    await renderRequired();
+    fireEvent.click(termsBox());
+    expect(termsBox()).toBeChecked();
+
+    readBrowserIdentity.mockResolvedValue(identity(USER_2, 's9', 'other@example.com'));
+    readStatus.mockResolvedValue(pending(USER_2));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    await waitFor(() => expect(readStatus).toHaveBeenLastCalledWith(expect.objectContaining({ userId: USER_2 })));
+    expect(await screen.findByText('other@example.com')).toBeInTheDocument();
+    expect(termsBox()).not.toBeChecked();
+    expect(screen.getByText('required_agreement_error_session_changed')).toBeInTheDocument();
+  });
+
+  it('같은 계정이면 포커스에서 상태를 다시 읽지 않는다', async () => {
+    await renderRequired();
+    fireEvent.click(termsBox());
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(readStatus).toHaveBeenCalledTimes(1);
+    expect(termsBox()).toBeChecked();
+  });
+
+  it('이전 계정의 늦은 응답은 화면을 바꾸지 않는다', async () => {
+    const first = deferred<ReturnType<typeof agreed>>();
+    readStatus.mockReturnValueOnce(first.promise);
+    render(<RequiredAgreementScreen />);
+    await waitFor(() => expect(readStatus).toHaveBeenCalledTimes(1));
+
+    readBrowserIdentity.mockResolvedValue(identity(USER_2, 's9'));
+    readStatus.mockResolvedValue(pending(USER_2));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await screen.findByRole('checkbox', { name: 'required_agreement_terms_label' });
+
+    await act(async () => first.resolve(agreed(USER_1)));
+    expect(replace).not.toHaveBeenCalled();
+    expect(termsBox()).toBeInTheDocument();
+  });
+
+  it('제출 중 계정이 바뀌면 이전 계정의 제출 결과로 이동하지 않는다', async () => {
+    const pendingSubmit = deferred<ReturnType<typeof agreed>>();
+    submit.mockImplementation((_id, _choice, options: { isCurrent: () => boolean }) =>
+      pendingSubmit.promise.then((state) => {
+        if (!options.isCurrent()) throw new RequiredAgreementError('SESSION_CHANGED');
+        return state;
+      }),
+    );
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+
+    readBrowserIdentity.mockResolvedValue(identity(USER_2, 's9'));
+    readStatus.mockResolvedValue(pending(USER_2));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await act(async () => pendingSubmit.resolve(agreed(USER_1)));
+
+    await waitFor(() => expect(readStatus).toHaveBeenLastCalledWith(expect.objectContaining({ userId: USER_2 })));
+    expect(replace).not.toHaveBeenCalled();
+    expect(termsBox()).not.toBeChecked();
+  });
+
+  it('세션이 없으면 로그인 화면으로 간다', async () => {
+    readBrowserIdentity.mockResolvedValue(null);
+    render(<RequiredAgreementScreen />);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/login'));
+    expect(readStatus).not.toHaveBeenCalled();
+  });
+
+  it('상태 조회가 세션 오류이면 로그인 화면으로 간다', async () => {
+    readStatus.mockRejectedValue(new RequiredAgreementError('SESSION'));
+    render(<RequiredAgreementScreen />);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/login'));
+  });
+
+  it('동의를 마친 회원은 reason 이 없으면 바로 돌아간다', async () => {
+    readStatus.mockResolvedValue(agreed());
+    render(<RequiredAgreementScreen />);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/vote/12?tab=a'));
+  });
+
+  it('reason=unavailable 이고 동의 완료이면 자동으로 이동하지 않고 계속하기를 보여 준다', async () => {
+    setSearch({ returnTo: '/ko/mypage', reason: 'unavailable' });
+    readStatus.mockResolvedValue(agreed());
+    render(<RequiredAgreementScreen />);
+    const button = await screen.findByRole('button', { name: 'required_agreement_continue' });
+    expect(replace).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(replace).toHaveBeenCalledWith('/ko/mypage');
+  });
+
+  it('상태 조회에 실패하면 오류와 다시 시도를 보여 준다', async () => {
+    readStatus.mockRejectedValueOnce(new RequiredAgreementError('UNAVAILABLE'));
+    render(<RequiredAgreementScreen />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_error_unavailable');
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'required_agreement_retry' }));
+    expect(await screen.findByRole('checkbox', { name: 'required_agreement_terms_label' })).toBeInTheDocument();
+    expect(readStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('비활성 계정은 제출 양식과 탈퇴 링크 없이 로그아웃만 보여 준다', async () => {
+    setSearch({ reason: 'inactive' });
+    readStatus.mockRejectedValue(new RequiredAgreementError('FORBIDDEN'));
+    render(<RequiredAgreementScreen />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_error_inactive');
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'required_agreement_submit' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'required_agreement_withdraw_link' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'required_agreement_sign_out' }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('동의 화면에서 로그아웃할 수 있다', async () => {
+    await renderRequired();
+    fireEvent.click(screen.getByRole('button', { name: 'required_agreement_sign_out' }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('약관·개인정보 링크는 언어 경로를 새 탭으로 연다', async () => {
+    await renderRequired();
+    const terms = screen.getByRole('link', { name: 'required_agreement_view_terms' });
+    const privacy = screen.getByRole('link', { name: 'required_agreement_view_privacy' });
+    expect(terms).toHaveAttribute('href', '/ko/terms');
+    expect(privacy).toHaveAttribute('href', '/ko/privacy');
+    for (const link of [terms, privacy]) {
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+  });
+
+  describe('본인 탈퇴', () => {
+    async function openWithdraw() {
+      await renderRequired();
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_link' }));
+      expect(screen.getByText('required_agreement_withdraw_warning')).toBeInTheDocument();
+      return {
+        ack: screen.getByRole('checkbox', { name: 'required_agreement_withdraw_ack' }),
+        confirm: screen.getByRole('button', { name: 'required_agreement_withdraw_confirm' }),
+      };
+    }
+
+    it('확인 체크 전에는 탈퇴하기가 꺼져 있고, 취소하면 닫힌다', async () => {
+      const { ack, confirm } = await openWithdraw();
+      expect(ack).not.toBeChecked();
+      expect(confirm).toBeDisabled();
+      fireEvent.click(ack);
+      expect(confirm).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_cancel' }));
+      expect(screen.queryByText('required_agreement_withdraw_warning')).not.toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('성공하면 같은 세션만 로그아웃하고 로그인 화면으로 간다', async () => {
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+      const { ack, confirm } = await openWithdraw();
+      fireEvent.click(ack);
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/login'));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/account/self-delete');
+      expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+      expect(new Headers(init.headers).get('Content-Type')).toBe('application/json');
+      expect(JSON.parse(init.body)).toEqual({ userId: USER_1, sessionId: 's1', confirmation: 'DELETE_MY_ACCOUNT' });
+      expect(signOutLocalIfCurrent).toHaveBeenCalledWith(`${USER_1}:s1`);
+    });
+
+    it('실패 응답이면 실패 문구를 보여 주고 화면에 머문다', async () => {
+      fetchMock.mockResolvedValue(
+        new Response(JSON.stringify({ success: false, code: 'SELF_DELETE_FAILED' }), { status: 502 }),
+      );
+      const { ack, confirm } = await openWithdraw();
+      fireEvent.click(ack);
+      fireEvent.click(confirm);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_withdraw_failed');
+      expect(replace).not.toHaveBeenCalled();
+      expect(signOutLocalIfCurrent).not.toHaveBeenCalled();
+      expect(termsBox()).toBeInTheDocument();
+    });
+
+    it('전송이 실패해도 화면에 머문다', async () => {
+      fetchMock.mockRejectedValue(new TypeError('network'));
+      const { ack, confirm } = await openWithdraw();
+      fireEvent.click(ack);
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_withdraw_failed');
+      expect(replace).not.toHaveBeenCalled();
+    });
+  });
+});

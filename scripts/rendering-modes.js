@@ -42,6 +42,7 @@ const MODES = {
   '[lang]/(auth)/review-login/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(auth)/login/page.tsx': { kind: 'static-shell' },
   '[lang]/(auth)/login/error/page.tsx': { kind: 'static-shell' },
+  '[lang]/(auth)/required-agreement/page.tsx': { kind: 'static-shell' },
   '[lang]/(auth)/auth/auth-code-error/page.tsx': { kind: 'redirect' },
   '(business)/[lang]/charts/artists/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(main)/charts/page.tsx': { kind: 'isr', revalidate: 3600 },
