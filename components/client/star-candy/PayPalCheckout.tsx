@@ -10,7 +10,10 @@ import { createPayPalOrderActions, createQuotedPayPalOrder, payPalOrderApi,
 import { isServerOrderUuid, parseServerOrderRequest } from '@/lib/payment/server-order';
 
 type Attempt = { input: PayPalQuoteInput; quote?: PayPalQuote; captureAttempted?: boolean };
-type Props = { userId: string; productId: string; language: string; t: (key: string) => string; onClose: () => void };
+// overseasSandbox: the server-decided overseas SANDBOX scope. It needs the sandbox SDK and refuses KR billing here;
+// the server refuses KR again. The country is what the buyer types, never a value taken from the page language.
+type Props = { userId: string; productId: string; language: string; t: (key: string) => string; onClose: () => void;
+  overseasSandbox?: boolean };
 const countryPattern = /^[A-Z]{2}$/;
 
 function recover(key: string): Attempt | null {
@@ -47,7 +50,7 @@ function paymentPending(value: PayPalChargeBrowserDto | null): boolean {
     || value.state === 'SUBMISSION_UNKNOWN';
 }
 
-export function PayPalCheckout({ userId, productId, language, t, onClose }: Props) {
+export function PayPalCheckout({ userId, productId, language, t, onClose, overseasSandbox = false }: Props) {
   const storageKey = 'web-paypal-checkout-v1:' + userId;
   const [restored] = useState(() => {
     try { return { attempt: recover(storageKey), error: false }; }
@@ -65,10 +68,15 @@ export function PayPalCheckout({ userId, productId, language, t, onClose }: Prop
   const host = useRef<HTMLDivElement | null>(null);
   const inFlight = useRef(false);
   const mounted = useRef(false);
-  const environment = process.env.NEXT_PUBLIC_PAYPAL_ENV;
+  // The overseas sandbox accepts only the sandbox SDK. Any other value leaves the SDK environment unset.
+  const sdkEnvironment = process.env.NEXT_PUBLIC_PAYPAL_ENV;
+  const environment: 'production' | 'sandbox' | undefined = sdkEnvironment === 'sandbox' ? 'sandbox'
+    : sdkEnvironment === 'production' && !overseasSandbox ? 'production' : undefined;
   const clientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
   const policy = process.env.NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION;
-  const configured = clientId && policy && (environment === 'production' || environment === 'sandbox');
+  const configured = clientId && policy && environment;
+  const domestic = overseasSandbox && country === 'KR';
+  const countryAllowed = countryPattern.test(country) && !domestic;
   const quote = attempt?.quote;
   const currentProduct = !attempt || attempt.input.productId === productId.toUpperCase();
   const requestId = attempt?.input.requestId;
@@ -151,7 +159,7 @@ export function PayPalCheckout({ userId, productId, language, t, onClose }: Prop
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || !configured || !consent || !countryPattern.test(country) || !canReuse
+    if (inFlight.current || !configured || !consent || !countryAllowed || !canReuse
       || restored.error || quote || !currentProduct) return;
     inFlight.current = true;
     setBusy(true);
@@ -253,7 +261,9 @@ export function PayPalCheckout({ userId, productId, language, t, onClose }: Prop
                 disabled={busy} className="mt-1" />
               {t('payment_terms_notice')}
             </label>
-            <button type="submit" disabled={!configured || !consent || !countryPattern.test(country)
+            {domestic && <p role="note" className="text-sm">{language === 'ko'
+              ? '이 결제는 한국 외 결제 국가만 지원합니다.' : 'This checkout is for billing countries outside Korea.'}</p>}
+            <button type="submit" disabled={!configured || !consent || !countryAllowed
               || !canReuse || busy || restored.error} className="rounded-md bg-primary px-4 py-2 text-white disabled:opacity-50">
               {t('confirm_payment')}
             </button>

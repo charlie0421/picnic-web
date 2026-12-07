@@ -39,12 +39,15 @@ interface StarCandyProductsPresenterProps {
   error: string | null;
   className?: string;
   reviewerId?: string;
+  /** Server-only overseas PayPal SANDBOX scope for this request host. False by default and outside the scope. */
+  payPalOverseasSandbox?: boolean;
 }
 
 export function StarCandyProductsPresenter({
   products,
   error,
   reviewerId,
+  payPalOverseasSandbox = false,
   className
 }: StarCandyProductsPresenterProps) {
   const { t, currentLanguage } = useLanguageStore();
@@ -58,6 +61,13 @@ export function StarCandyProductsPresenter({
   const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
   const reviewOnly = Boolean(PORTONE_HOSTED_CHECKOUT_ENABLED && user && user.id === reviewerId);
+  // Inside the server-decided overseas SANDBOX scope an ordinary member may open PayPal checkout. A signed-out visitor
+  // gets the login prompt. The review account keeps its own window. The server routes and the DB decide again.
+  // The server already matched the public app to the pinned binding; the browser checks its own copy is present.
+  const payPalOverseasAllowed = Boolean(payPalOverseasSandbox && process.env.NEXT_PUBLIC_PAYPAL_ENV === 'sandbox'
+    && process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID && process.env.NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION?.trim()
+    && !reviewOnly && (!user || user.id !== reviewerId));
+  const payPalCheckoutAllowed = isAdmin || payPalOverseasAllowed;
   const selectedPaymentMethod = reviewOnly ? 'portone' : hostedCheckoutAllowed ? selectedMethod : 'paypal';
   const dialogContext = useDialog();
   const showLoginRequired = dialogContext.showLoginRequired;
@@ -231,7 +241,8 @@ export function StarCandyProductsPresenter({
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
           const isProcessing = processingProductId === product.id;
-          const purchaseDisabled = isProcessing || showHostedCheckout || (reviewOnly ? !(Number(product.web_price_krw) > 0) : !isAdmin);
+          const purchaseDisabled = isProcessing || showHostedCheckout
+            || (reviewOnly ? !(Number(product.web_price_krw) > 0) : !payPalCheckoutAllowed);
 
           return (
             <motion.div
@@ -404,8 +415,8 @@ export function StarCandyProductsPresenter({
 
       {portOneTestAvailable && portOneSelection?.actor === user.id &&
         <PortOneTestCheckout key={user.id} userId={user.id} productId={portOneSelection.product} onClose={() => setPortOneSelection(null)} />}
-      {user && isAdmin && payPalProductId && (
-        <PayPalCheckout key={user.id} userId={user.id} productId={payPalProductId}
+      {user && payPalCheckoutAllowed && payPalProductId && (
+        <PayPalCheckout key={user.id} userId={user.id} productId={payPalProductId} overseasSandbox={payPalOverseasSandbox}
           language={currentLanguage} t={t} onClose={closePayPalCheckout} />
       )}
 

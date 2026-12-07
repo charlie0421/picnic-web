@@ -330,3 +330,47 @@ it('can resume an unpaid quote in the same dialog and never calls capture on can
   fireEvent.click(screen.getByRole('button', { name: 'label_payment_status' }));
   expect(await screen.findByRole('button', { name: 'confirm_payment' })).toBeEnabled();
 });
+
+it('refuses KR billing in the overseas sandbox before any order request', async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal('fetch', fetcher);
+  const { PayPalCheckout } = await import('@/components/client/star-candy/PayPalCheckout');
+  render(<PayPalCheckout userId={ACTOR} productId="STAR_100" language="en" t={key => key} onClose={vi.fn()} overseasSandbox />);
+  fireEvent.change(screen.getByLabelText('Billing country (two letters)'), { target: { value: 'kr' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(screen.getByRole('note')).toHaveTextContent('outside Korea');
+  const submit = screen.getByRole('button', { name: 'confirm_payment' });
+  expect(submit).toBeDisabled();
+  fireEvent.submit(submit.closest('form')!);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(key)).toBeNull();
+  fireEvent.change(screen.getByLabelText('Billing country (two letters)'), { target: { value: 'us' } });
+  expect(screen.queryByRole('note')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'confirm_payment' })).toBeEnabled();
+});
+
+it('requires the sandbox SDK environment in the overseas sandbox', async () => {
+  vi.stubEnv('NEXT_PUBLIC_PAYPAL_ENV', 'production');
+  const fetcher = vi.fn();
+  vi.stubGlobal('fetch', fetcher);
+  const { PayPalCheckout } = await import('@/components/client/star-candy/PayPalCheckout');
+  render(<PayPalCheckout userId={ACTOR} productId="STAR_100" language="en" t={key => key} onClose={vi.fn()} overseasSandbox />);
+  fireEvent.change(screen.getByLabelText('Billing country (two letters)'), { target: { value: 'US' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(screen.getByRole('button', { name: 'confirm_payment' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('payment_error_occurred');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('lets an overseas buyer recover a saved order status without a new order', async () => {
+  saveQuote(new Date(Date.now() + 60_000).toISOString(), true);
+  const fetcher = vi.fn(async () => status('INTAKE_PENDING'));
+  vi.stubGlobal('fetch', fetcher);
+  const { PayPalCheckout } = await import('@/components/client/star-candy/PayPalCheckout');
+  render(<PayPalCheckout userId={ACTOR} productId="STAR_100" language="en" t={key => key} onClose={vi.fn()} overseasSandbox />);
+  fireEvent.click(screen.getByRole('button', { name: 'label_payment_status' }));
+  expect(await screen.findByText('label_payment_pending')).toBeInTheDocument();
+  expect(fetcher.mock.calls.map(call => (call as unknown[])[0])).toEqual(['/api/payment/orders/' + ORDER + '/paypal/status']);
+  expect(screen.queryByRole('button', { name: 'confirm_payment' })).not.toBeInTheDocument();
+  expect(sdk.loadScript).not.toHaveBeenCalled();
+});

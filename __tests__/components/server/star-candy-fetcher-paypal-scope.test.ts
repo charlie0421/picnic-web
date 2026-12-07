@@ -1,0 +1,70 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The storefront decides the PayPal advertisement on the server with the same Host rule as the routes, the pinned
+// public SDK app and the isolated catalog URL. Catalog, reviewer and headers are fakes; every value is synthetic.
+const HOST = 'paypal-sandbox.preview.example.invalid';
+const DB = 'https://xbnqqoqgewyiyowfkiwd.supabase.co';
+const fake = vi.hoisted(() => ({ headers: new Map<string, string>() }));
+vi.mock('next/headers', () => ({ headers: async () => ({ get: (name: string) => fake.headers.get(name) ?? null }) }));
+vi.mock('@/lib/payment/portone-hosted/reviewer', () => ({ reviewerSession: async () => null }));
+vi.mock('@/components/client/star-candy/StarCandyProductsPresenter', () => ({ StarCandyProductsPresenter: () => null }));
+vi.mock('@/utils/supabase-server-client', () => {
+  const query: Record<string, unknown> = {};
+  for (const name of ['from', 'select', 'eq', 'not', 'or', 'order']) query[name] = () => query;
+  query.limit = async () => ({ data: [{ id: 'STAR_100', web_price_usd: 1 }], error: null });
+  return { default: async () => query };
+});
+
+function stubScope(patch: Record<string, string> = {}) {
+  const values: Record<string, string> = {
+    PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
+    VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
+    NEXT_PUBLIC_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST,
+    PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
+      bindingVersion: '1', bindingHash: 'b'.repeat(64), clientId: 'synthetic-sandbox-client' }),
+    PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: 'Q7pPriv-synthetic-sandbox-secret',
+    NEXT_PUBLIC_PAYPAL_ENV: 'sandbox', NEXT_PUBLIC_PAYPAL_CLIENT_ID: 'synthetic-sandbox-client', NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION: 'policy-1',
+    ...patch,
+  };
+  for (const [key, value] of Object.entries(values)) vi.stubEnv(key, value);
+}
+
+async function advertised(headers: Record<string, string>): Promise<unknown> {
+  fake.headers = new Map(Object.entries(headers));
+  const { default: Fetcher } = await import('@/components/server/star-candy/StarCandyProductsFetcher');
+  const element = await Fetcher({}) as { props: { payPalOverseasSandbox: unknown } };
+  return element.props.payPalOverseasSandbox;
+}
+
+beforeEach(() => { vi.stubGlobal('fetch', vi.fn(() => { throw new Error('UNEXPECTED_NETWORK'); })); });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe('storefront PayPal advertisement', () => {
+  it('advertises ordinary PayPal only inside the scope with the pinned public app', async () => {
+    stubScope();
+    expect(await advertised({ host: HOST })).toBe(true);
+  });
+
+  it('accepts an absent server catalog URL whose effective fallback is the isolated project', async () => {
+    stubScope({ SUPABASE_URL: '' });
+    expect(await advertised({ host: HOST })).toBe(true);
+  });
+
+  it.each([
+    ['no Host', {}, {}],
+    ['another Host', { host: 'www.picnic.fan' }, {}],
+    ['a forwarded host that differs', { host: HOST, 'x-forwarded-host': 'www.picnic.fan' }, {}],
+    ['two Host values', { host: HOST + ', www.picnic.fan' }, {}],
+    ['a public app that is not the pinned app', { host: HOST }, { NEXT_PUBLIC_PAYPAL_CLIENT_ID: 'other-client' }],
+    ['the production SDK', { host: HOST }, { NEXT_PUBLIC_PAYPAL_ENV: 'production' }],
+    ['a blank policy', { host: HOST }, { NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION: ' ' }],
+    ['a server catalog on the production custom domain', { host: HOST }, { SUPABASE_URL: 'https://api.picnic.fan' }],
+    ['a server catalog on another project', { host: HOST }, { SUPABASE_URL: 'https://other-db.example.invalid' }],
+    ['another Git branch', { host: HOST }, { VERCEL_GIT_COMMIT_REF: 'main' }],
+    ['a production deployment', { host: HOST }, { VERCEL_ENV: 'production' }],
+  ] as const)('does not advertise with %s', async (_label, headers, patch) => {
+    stubScope(patch);
+    expect(await advertised(headers)).toBe(false);
+  });
+});

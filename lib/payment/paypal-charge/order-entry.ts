@@ -3,16 +3,19 @@ import { createClient } from '@supabase/supabase-js';
 import type { NextRequest } from 'next/server';
 
 import { ADMIN_FLAG_COLUMNS, isAdminProfile } from '@/lib/auth/is-admin';
+import { isReviewAccount } from '@/lib/payment/portone-hosted/access';
 import { isServerOrderUuid } from '@/lib/payment/server-order';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
 import { createRpcChargeBindingSource } from './binding-source';
 import {
-  capturePayPalOrder, closedPayPalCredentialResolver, ensurePayPalProviderOrder, getPayPalChargeStatus,
+  capturePayPalOrder, ensurePayPalProviderOrder, getPayPalChargeStatus,
   reconcilePayPalOrder, toPayPalChargeBrowserDto, type PayPalChargeDeps, type PayPalChargeOutcome,
 } from './orchestrator';
 import { createRpcProviderEntryGate } from './provider-entry';
 import { createWebPaymentChargeRepository } from './repository';
+import { isPayPalOverseasSandboxOpen, matchesPinnedSandboxBinding, payPalSandboxChargeAuthority, payPalSandboxRequestHost,
+  SandboxBindingRefused } from './sandbox-scope';
 import { createPayPalFetchTransport } from './transport';
 
 type Action = 'provider-order' | 'capture' | 'reconcile' | 'status';
@@ -77,7 +80,9 @@ function uuid(value: unknown): value is string {
   return isServerOrderUuid(value) && value.length === 36;
 }
 
-function dependencies(): PayPalChargeDeps {
+// sandboxOpen is the overseas SANDBOX scope of this request (deployment and exact host). Outside it the
+// credential resolver stays closed, so no provider request can be sent.
+function dependencies(sandboxOpen: boolean): PayPalChargeDeps {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) throw new Error('WEB_PAYMENT_CHARGE_CONFIGURATION');
@@ -85,11 +90,12 @@ function dependencies(): PayPalChargeDeps {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     global: { fetch: (target, init) => fetch(target, { ...init, cache: 'no-store' }) },
   });
+  const authority = payPalSandboxChargeAuthority(sandboxOpen, createRpcChargeBindingSource(client));
   return {
     repository: createWebPaymentChargeRepository(client),
-    bindings: createRpcChargeBindingSource(client),
+    bindings: authority.bindings,
     entry: createRpcProviderEntryGate(client),
-    credentials: closedPayPalCredentialResolver,
+    credentials: authority.credentials,
     transport: createPayPalFetchTransport((target, init) => fetch(target, init)),
     nowMs: Date.now,
     log: ({ level, code, orderId, httpStatus }) => {
@@ -131,16 +137,33 @@ export function createPayPalOrderHandler(action: Action) {
       if (!data.user) return respond({ error: 'AUTHENTICATION_REQUIRED' }, 401);
       if (!uuid(data.user.id)) throw new Error('WEB_PAYMENT_CHARGE_AUTH');
       const actorUserId = data.user.id.toLowerCase();
-      const deps = dependencies();
-      if (action === 'provider-order' || action === 'capture') {
+      // The review account reads only the status of its own orders. It never reaches a provider-facing action.
+      // Already-submitted orders stay with the internal operator reconciliation, which this route does not change.
+      if (action !== 'status' && isReviewAccount(actorUserId)) return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
+      const sandboxOpen = isPayPalOverseasSandboxOpen(payPalSandboxRequestHost(request.headers, request.nextUrl.host));
+      const deps = dependencies(sandboxOpen);
+      if (action === 'provider-order' || action === 'capture' || (action === 'reconcile' && sandboxOpen)) {
         // A linked provider order can be returned without making a new DB claim.
         // Check its immutable environment before releasing the ID to the SDK.
         const owned = await deps.repository.getChargeContext(actorUserId, id);
         if (owned.kind === 'NOT_FOUND') return respond(toPayPalChargeBrowserDto(id, { kind: 'NOT_FOUND' }), 404);
-        if (owned.context.environment === 'SANDBOX') {
+        if (owned.context.environment === 'SANDBOX' && !sandboxOpen) {
+          // Outside the overseas scope SANDBOX stays an administrator trial with the closed resolver.
           const profile = await session.from('user_profiles').select(ADMIN_FLAG_COLUMNS).eq('id', actorUserId).maybeSingle();
           if (profile.error) throw new Error('WEB_PAYMENT_PROFILE_UNAVAILABLE');
           if (!isAdminProfile(profile.data)) return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
+        } else if (owned.context.environment === 'SANDBOX' && owned.context.contextId !== null) {
+          // Inside the scope an ordinary owner may continue. A context that already exists must carry the pinned
+          // non-KR binding before a linked provider order ID is disclosed or a provider-facing read starts.
+          // A new order has no context yet: the orchestrator checks the binding after prepare, before any provider call.
+          // The DB entry, claim and allowlist gates still decide.
+          let binding;
+          try { binding = await deps.bindings.getProviderBinding(actorUserId, id); }
+          catch (failure) {
+            if (failure instanceof SandboxBindingRefused) return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
+            throw failure;
+          }
+          if ('kind' in binding || !matchesPinnedSandboxBinding(binding)) return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
         }
       }
       const outcome = await execute(action, deps, { actorUserId, orderId: id }, input.approved);

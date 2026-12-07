@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { canStartPortOnePayment, isReviewAccount } from '@/lib/payment/portone-hosted/access';
+import { isPayPalOverseasSandboxOpen, payPalSandboxRequestHost } from '@/lib/payment/paypal-charge/sandbox-scope';
 import { isServerOrderUuid, parseServerOrderRequest } from '@/lib/payment/server-order';
 import { createServerOrder, ServerOrderError } from '@/lib/payment/server-order-repository';
 import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
@@ -64,6 +65,11 @@ export async function POST(request: NextRequest) {
     if (!user) return respond({ error: 'AUTHENTICATION_REQUIRED' }, 401);
     if (!isServerOrderUuid(user.id)) throw new ServerOrderError('AUTH');
     if (isReviewAccount(user.id) || (input.provider === 'portone' && !await canStartPortOnePayment(client, user.id))) {
+      return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
+    }
+    // The overseas SANDBOX scope is for non-KR billing only. Outside the scope the DB alone decides, as before.
+    if (input.provider === 'paypal' && input.billingCountry === 'KR'
+      && isPayPalOverseasSandboxOpen(payPalSandboxRequestHost(request.headers, request.nextUrl.host))) {
       return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
     }
     // The RPC checks deletion under its wallet-user lock. A profile-read failure

@@ -1,5 +1,7 @@
 'use server';
 
+import { headers } from 'next/headers';
+import { isPayPalOverseasStorefrontOpen, payPalSandboxRequestHost } from '@/lib/payment/paypal-charge/sandbox-scope';
 import { reviewerSession } from '@/lib/payment/portone-hosted/reviewer';
 import { Products } from '@/types/interfaces';
 import createClient from '@/utils/supabase-server-client';
@@ -48,9 +50,15 @@ export default async function StarCandyProductsFetcherServer({ className }: Star
 
   // A reviewer lookup failure closes the review window without disabling the normal storefront.
   const reviewer = await reviewerSession().catch(() => null);
+  // Server-only overseas PayPal SANDBOX scope for this exact host, with the pinned public SDK app. It opens only the
+  // UI; every route checks again. An ambiguous host keeps it closed.
+  const payPalOverseasSandbox = await headers()
+    .then(list => isPayPalOverseasStorefrontOpen(payPalSandboxRequestHost(list)))
+    .catch(() => false);
   return (
     <StarCandyProductsPresenter
       reviewerId={reviewer?.id}
+      payPalOverseasSandbox={payPalOverseasSandbox}
       products={products}
       error={error}
       className={className}
