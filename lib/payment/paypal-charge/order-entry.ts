@@ -147,6 +147,13 @@ export function createPayPalOrderHandler(action: Action) {
         // Check its immutable environment before releasing the ID to the SDK.
         const owned = await deps.repository.getChargeContext(actorUserId, id);
         if (owned.kind === 'NOT_FOUND') return respond(toPayPalChargeBrowserDto(id, { kind: 'NOT_FOUND' }), 404);
+        // The dedicated SANDBOX scope serves only PayPal SANDBOX orders. The environment of an order never changes, so a
+        // LIVE (or any other) context is refused here, with or without a provider context, before a linked provider
+        // order ID is disclosed or a binding read or provider-facing step starts. This applies to administrators too.
+        // Status and every path outside the scope keep their policy.
+        if (sandboxOpen && (owned.context.provider !== 'PAYPAL' || owned.context.environment !== 'SANDBOX')) {
+          return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
+        }
         if (owned.context.environment === 'SANDBOX' && !sandboxOpen) {
           // Outside the overseas scope SANDBOX stays an administrator trial with the closed resolver.
           const profile = await session.from('user_profiles').select(ADMIN_FLAG_COLUMNS).eq('id', actorUserId).maybeSingle();

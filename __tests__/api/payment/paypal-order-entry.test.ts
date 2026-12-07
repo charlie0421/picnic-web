@@ -223,8 +223,8 @@ const SANDBOX_HOST = 'paypal-sandbox.preview.example.invalid';
 const SANDBOX_ORIGIN = 'https://' + SANDBOX_HOST;
 const SANDBOX_HASH = 'b'.repeat(64);
 const SANDBOX_SECRET = 'Q7pPriv-synthetic-sandbox-secret';
-function stubSandboxScope(patch: Record<string, string> = {}) {
-  const values: Record<string, string> = {
+function stubSandboxScope(patch: Record<string, string | undefined> = {}) {
+  const values: Record<string, string | undefined> = {
     PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
     VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
     // The isolated project URL. The service client is mocked, so no request reaches it.
@@ -284,6 +284,9 @@ describe('overseas PayPal SANDBOX scope on the charge routes', () => {
     ['the production custom domain', { NEXT_PUBLIC_SUPABASE_URL: 'https://api.picnic.fan',
       PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: 'https://api.picnic.fan' }, SANDBOX_ORIGIN, {}],
     ['a server catalog on the production custom domain', { SUPABASE_URL: 'https://api.picnic.fan' }, SANDBOX_ORIGIN, {}],
+    // The catalog client reads SUPABASE_URL directly. A missing value is not replaced by the public URL.
+    ['an empty server catalog URL', { SUPABASE_URL: '' }, SANDBOX_ORIGIN, {}],
+    ['an unset server catalog URL', { SUPABASE_URL: undefined }, SANDBOX_ORIGIN, {}],
   ] as const)('keeps sandbox checkout administrator-only and the resolver closed with %s', async (_label, patch, origin, extra) => {
     stubSandboxScope(patch);
     const response = await (await load.capture())(sandboxRequest('capture', { approvedProviderOrderId: PROVIDER_ORDER }, origin, extra),
@@ -377,6 +380,67 @@ describe('overseas PayPal SANDBOX scope on the charge routes', () => {
       expect(checkout.reconcile).not.toHaveBeenCalled();
     });
   });
+
+  // A LIVE order is immutable: its environment never becomes SANDBOX. Inside the dedicated SANDBOX scope it is
+  // refused before a linked provider order ID is released or any binding read or provider-facing step starts.
+  const liveContext = (contextId: string | null, providerOrderId: string | null) => Object.freeze({ provider: 'PAYPAL',
+    environment: 'LIVE', contextId, providerOrderId });
+  describe.each(['provider-order', 'capture', 'reconcile'] as const)('%s with a LIVE owned context inside the scope', path => {
+    it.each([
+      ['a linked provider order', CONTEXT, PROVIDER_ORDER],
+      ['no provider context yet', null, null],
+    ] as const)('refuses %s before disclosure or any downstream call', async (_label, contextId, providerOrderId) => {
+      stubSandboxScope();
+      getChargeContext.mockResolvedValue({ kind: 'FOUND', context: liveContext(contextId, providerOrderId) });
+      // The pinned binding would match. The LIVE context alone decides.
+      const response = await (await load[path]())(sandboxRequest(path, path === 'capture' ? { approvedProviderOrderId: PROVIDER_ORDER } : {}),
+        param());
+      expect(response.status).toBe(403);
+      const body = JSON.stringify(await response.json());
+      expect(body).not.toContain(PROVIDER_ORDER);
+      expect(body).not.toContain('providerOrderId');
+      expect(getChargeContext).toHaveBeenCalledWith(USER, ORDER);
+      expect(getProviderBinding).not.toHaveBeenCalled();
+      expect(auth.from).not.toHaveBeenCalled();
+      expect(checkout.ensure).not.toHaveBeenCalled(); expect(checkout.capture).not.toHaveBeenCalled();
+      expect(checkout.reconcile).not.toHaveBeenCalled(); expect(checkout.status).not.toHaveBeenCalled();
+    });
+
+    it('refuses an administrator too', async () => {
+      stubSandboxScope();
+      auth.profile.mockResolvedValue({ data: { is_admin: true, is_super_admin: true }, error: null });
+      getChargeContext.mockResolvedValue({ kind: 'FOUND', context: liveContext(CONTEXT, PROVIDER_ORDER) });
+      const response = await (await load[path]())(sandboxRequest(path, path === 'capture' ? { approvedProviderOrderId: PROVIDER_ORDER } : {}),
+        param());
+      expect(response.status).toBe(403);
+      expect(JSON.stringify(await response.json())).not.toContain(PROVIDER_ORDER);
+      expect(checkout.ensure).not.toHaveBeenCalled(); expect(checkout.capture).not.toHaveBeenCalled();
+      expect(checkout.reconcile).not.toHaveBeenCalled();
+    });
+  });
+
+  it('keeps owner status available for a LIVE order inside the scope', async () => {
+    stubSandboxScope();
+    getChargeContext.mockResolvedValue({ kind: 'FOUND', context: liveContext(CONTEXT, PROVIDER_ORDER) });
+    const response = await (await load.status())(new NextRequest(SANDBOX_ORIGIN + '/api/payment/orders/' + ORDER + '/paypal/status',
+      { headers: { host: SANDBOX_HOST } }), param());
+    expect(response.status).toBe(200);
+    expect(checkout.status).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { actorUserId: USER, orderId: ORDER });
+  });
+
+  it.each(['provider-order', 'capture', 'reconcile'] as const)('keeps a LIVE owned context outside the scope on the existing %s policy',
+    async path => {
+      getChargeContext.mockResolvedValue({ kind: 'FOUND', context: liveContext(CONTEXT, PROVIDER_ORDER) });
+      const response = await (await load[path]())(request(path, path === 'capture' ? { approvedProviderOrderId: PROVIDER_ORDER } : {}),
+        param());
+      expect(response.status).toBe(200);
+      expect(auth.from).not.toHaveBeenCalled();
+      expect(getProviderBinding).not.toHaveBeenCalled();
+      const called = path === 'provider-order' ? checkout.ensure : path === 'capture' ? checkout.capture : checkout.reconcile;
+      expect(called).toHaveBeenCalledOnce();
+      const { closedPayPalCredentialResolver } = await import('@/lib/payment/paypal-charge/orchestrator');
+      expect(called.mock.calls[0][0].credentials).toBe(closedPayPalCredentialResolver);
+    });
 
   it('keeps owner reconcile outside the scope unchanged: no context read and the closed resolver', async () => {
     const response = await (await load.reconcile())(request('reconcile', {}), param());

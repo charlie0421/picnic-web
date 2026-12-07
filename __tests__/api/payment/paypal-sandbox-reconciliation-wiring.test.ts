@@ -13,8 +13,8 @@ const DB = 'https://xbnqqoqgewyiyowfkiwd.supabase.co';
 const credential = { provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox', bindingVersion: '1',
   bindingHash: HASH } as const;
 
-function stubScope(patch: Record<string, string> = {}) {
-  const values: Record<string, string> = {
+function stubScope(patch: Record<string, string | undefined> = {}) {
+  const values: Record<string, string | undefined> = {
     NEXT_PUBLIC_SUPABASE_URL: DB, SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: 'Q7pPriv-synthetic-service-key',
     PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
     VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
@@ -55,6 +55,8 @@ describe('reconciliation credential wiring', () => {
     ['the production custom domain', HOST, { NEXT_PUBLIC_SUPABASE_URL: 'https://api.picnic.fan',
       PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: 'https://api.picnic.fan' }],
     ['a server catalog on the production custom domain', HOST, { SUPABASE_URL: 'https://api.picnic.fan' }],
+    ['an empty server catalog URL', HOST, { SUPABASE_URL: '' }],
+    ['an unset server catalog URL', HOST, { SUPABASE_URL: undefined }],
   ] as const)('keeps the resolver closed with %s', async (_label, host, patch) => {
     stubScope(patch);
     expect((await chargeDeps(host)).credentials).toBe(closedPayPalCredentialResolver);

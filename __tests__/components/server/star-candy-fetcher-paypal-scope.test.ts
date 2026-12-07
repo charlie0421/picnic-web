@@ -16,8 +16,8 @@ vi.mock('@/utils/supabase-server-client', () => {
   return { default: async () => query };
 });
 
-function stubScope(patch: Record<string, string> = {}) {
-  const values: Record<string, string> = {
+function stubScope(patch: Record<string, string | undefined> = {}) {
+  const values: Record<string, string | undefined> = {
     PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
     VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
     NEXT_PUBLIC_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST,
@@ -46,12 +46,10 @@ describe('storefront PayPal advertisement', () => {
     expect(await advertised({ host: HOST })).toBe(true);
   });
 
-  it('accepts an absent server catalog URL whose effective fallback is the isolated project', async () => {
-    stubScope({ SUPABASE_URL: '' });
-    expect(await advertised({ host: HOST })).toBe(true);
-  });
-
   it.each([
+    // The catalog client reads SUPABASE_URL directly. A missing value is not replaced by the public URL.
+    ['an empty server catalog URL', { host: HOST }, { SUPABASE_URL: '' }],
+    ['an unset server catalog URL', { host: HOST }, { SUPABASE_URL: undefined }],
     ['no Host', {}, {}],
     ['another Host', { host: 'www.picnic.fan' }, {}],
     ['a forwarded host that differs', { host: HOST, 'x-forwarded-host': 'www.picnic.fan' }, {}],

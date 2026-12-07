@@ -39,14 +39,20 @@ describe('overseas PayPal SANDBOX deployment scope', () => {
     expect(isPayPalOverseasSandboxOpen(HOST, {})).toBe(false);
   });
 
-  it.each([
-    ['an unset server URL, whose effective value is the isolated public URL', { SUPABASE_URL: undefined }],
-    ['an empty server URL, whose effective value is the isolated public URL', { SUPABASE_URL: '' }],
-  ])('opens with %s', (_label, patch) => {
-    expect(isPayPalSandboxDeploymentOpen(env(patch))).toBe(true);
+  it('opens only with the exact isolated server catalog URL, the public URL and the pinned URL', () => {
+    expect(isPayPalSandboxDeploymentOpen(env({ SUPABASE_URL: DB, NEXT_PUBLIC_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB })))
+      .toBe(true);
+    expect(isPayPalOverseasStorefrontOpen(HOST, env())).toBe(true);
+    expect(createPinnedPayPalCredentialResolver(env())).not.toBe(closedPayPalCredentialResolver);
   });
 
   it.each([
+    // The catalog client (utils/supabase-server-client.ts) reads SUPABASE_URL directly and has no fallback.
+    ['an unset server catalog URL', { SUPABASE_URL: undefined }],
+    ['an empty server catalog URL', { SUPABASE_URL: '' }],
+    ['an unset public URL', { NEXT_PUBLIC_SUPABASE_URL: undefined }],
+    ['an empty public URL', { NEXT_PUBLIC_SUPABASE_URL: '' }],
+    ['an empty pinned database', { PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: '' }],
     ['flag unset', { PAYPAL_OVERSEAS_SANDBOX_ENABLED: undefined }],
     ['flag not exactly true', { PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'TRUE' }],
     ['production deployment', { VERCEL_ENV: 'production' }],

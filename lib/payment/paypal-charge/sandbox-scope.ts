@@ -10,9 +10,9 @@ import { closedPayPalCredentialResolver, type ChargeBindingSource, type PayPalCr
  * - VERCEL_ENV is exactly 'preview'. Production, development and an unset value stay closed.
  * - VERCEL_GIT_COMMIT_REF is exactly PAYPAL_OVERSEAS_SANDBOX_GIT_REF.
  * - VERCEL_PROJECT_ID equals PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID.
- * - NEXT_PUBLIC_SUPABASE_URL, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL and the effective server URL (SUPABASE_URL, or
- *   NEXT_PUBLIC_SUPABASE_URL when SUPABASE_URL is unset) all equal the standard https URL of the isolated SANDBOX
- *   project. The production project and its custom domain never match.
+ * - NEXT_PUBLIC_SUPABASE_URL, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL and SUPABASE_URL (read directly by the server
+ *   catalog client, so it must be set) all equal the standard https URL of the isolated SANDBOX project. The
+ *   production project and its custom domain never match.
  * - PAYPAL_SANDBOX_CREDENTIAL_BINDING and its secret are a valid pinned SANDBOX binding.
  * The request part needs one unambiguous Host (payPalSandboxRequestHost) equal to PAYPAL_OVERSEAS_SANDBOX_HOST.
  *
@@ -57,11 +57,12 @@ function isolatedUrl(value: string | undefined): boolean {
   } catch { return false; }
 }
 
-// Orders, auth and the service client use NEXT_PUBLIC_SUPABASE_URL. The server catalog uses SUPABASE_URL. When
-// SUPABASE_URL is unset, the effective value is the NEXT_PUBLIC_SUPABASE_URL fallback, and that value is checked.
+// Orders, auth and the service client use NEXT_PUBLIC_SUPABASE_URL. The server catalog client
+// (utils/supabase-server-client.ts) uses SUPABASE_URL directly, with no fallback. So each of the three values must be
+// the isolated URL itself. An unset or empty SUPABASE_URL closes the scope.
 function isolatedDatabase(env: Env): boolean {
-  const server = env.SUPABASE_URL === undefined || env.SUPABASE_URL === '' ? env.NEXT_PUBLIC_SUPABASE_URL : env.SUPABASE_URL;
-  return isolatedUrl(env.NEXT_PUBLIC_SUPABASE_URL) && isolatedUrl(env.PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL) && isolatedUrl(server);
+  return isolatedUrl(env.NEXT_PUBLIC_SUPABASE_URL) && isolatedUrl(env.PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL)
+    && isolatedUrl(env.SUPABASE_URL);
 }
 
 type PinnedBinding = Readonly<{ credentialRef: string; bindingVersion: string; bindingHash: string; clientId: string;
