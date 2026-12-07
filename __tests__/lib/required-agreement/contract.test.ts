@@ -231,10 +231,14 @@ describe('safeReturnPath', () => {
     expect(safeReturnPath(input as string | null | undefined, 'ko')).toBe('/ko');
   });
 
-  it('2048자까지는 허용한다', () => {
-    const value = `/ko/${'a'.repeat(2044)}`;
-    expect(value.length).toBe(2048);
-    expect(safeReturnPath(value, 'ko')).toBe(value);
+  it('2048자까지는 허용한다: 경계는 encodeURIComponent 한 길이다(F-B)', () => {
+    // '/ko/' 는 encodeURIComponent 로 '%2Fko%2F'(8자)가 된다. 원문 2048자 경로는 인코딩하면 2052자라 이제 기본값이다.
+    const atLimit = `/ko/${'a'.repeat(2040)}`;
+    expect(encodeURIComponent(atLimit).length).toBe(2048);
+    expect(safeReturnPath(atLimit, 'ko')).toBe(atLimit);
+    const rawAtLimit = `/ko/${'a'.repeat(2044)}`;
+    expect(rawAtLimit.length).toBe(2048);
+    expect(safeReturnPath(rawAtLimit, 'ko')).toBe('/ko');
   });
 
   it.each([
@@ -252,6 +256,42 @@ describe('safeReturnPath', () => {
     expect(safeReturnPath(null, 'en')).toBe('/en');
     expect(safeReturnPath(null, '/evil.example')).toBe('/en');
     expect(safeReturnPath(null, 'fr')).toBe('/en');
+  });
+
+  it.each([['/%61pi/user'], ['/%5Fnext/static'], ['/%61pi'], ['/api%2Fuser']])(
+    '인코딩된 /api·/_next(%p)도 풀어서 거른다 → /ko',
+    (input) => {
+      expect(safeReturnPath(input, 'ko')).toBe('/ko');
+    },
+  );
+
+  it('대소문자는 라우터처럼 구분한다: /API 는 API 경로가 아니다', () => {
+    expect(safeReturnPath('/API/user', 'ko')).toBe('/API/user');
+  });
+
+  it.each([['/ko/apix'], ['/ko/apis/1'], ['/apix'], ['/ko/api/1']])('세그먼트 경계로 비교한다: %p 는 그대로', (input) => {
+    expect(safeReturnPath(input, 'ko')).toBe(input);
+  });
+
+  it('인코딩한 길이가 2048자를 넘으면 기본값이다(한글 2000자)', () => {
+    const value = `/ko/${'가'.repeat(2000)}`;
+    expect(value.length).toBeLessThan(2048);
+    expect(safeReturnPath(value, 'ko')).toBe('/ko');
+    expect(agreementPagePath('ko', value)).toBe('/ko/required-agreement');
+    expect(agreementPagePath('ko', value, 'unavailable')).toBe('/ko/required-agreement?reason=unavailable');
+  });
+
+  it('인코딩한 길이가 2049자이면 기본값이다', () => {
+    const overLimit = `/ko/${'a'.repeat(2041)}`;
+    expect(encodeURIComponent(overLimit).length).toBe(2049);
+    expect(safeReturnPath(overLimit, 'ko')).toBe('/ko');
+  });
+
+  it('쿼리가 있는 300자 ASCII 경로는 그대로다', () => {
+    const value = `/ko/vote/12?tab=${'a'.repeat(300 - '/ko/vote/12?tab='.length)}`;
+    expect(value.length).toBe(300);
+    expect(safeReturnPath(value, 'ko')).toBe(value);
+    expect(agreementPagePath('ko', value)).toBe(`/ko/required-agreement?returnTo=${encodeURIComponent(value)}`);
   });
 });
 

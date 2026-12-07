@@ -146,11 +146,12 @@ describe('useQnaForm (문의 메시지)', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('503 REQUIRED_AGREEMENT_UNAVAILABLE 은 이동하지 않고 이 화면의 평소 실패 문구(서버 error)를 보여 준다', async () => {
+  it('503 REQUIRED_AGREEMENT_UNAVAILABLE 은 이동하지 않고 서버의 영어 원문 대신 번역된 일시 오류 문구를 보여 준다', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(503, UNAVAILABLE)));
     render(<Harness />);
     fireEvent.submit(screen.getByTestId('qna-form'));
-    expect((await screen.findByRole('alert')).textContent).toBe('Could not check.');
+    expect((await screen.findByRole('alert')).textContent).toBe('required_agreement_error_unavailable');
+    expect(screen.queryByText('Could not check.')).toBeNull();
     expect(redirectMock).not.toHaveBeenCalled();
   });
 });
@@ -161,5 +162,13 @@ describe('CandyHistoryClient (재화 내역)', () => {
     render(<CandyHistoryClient />);
     await waitFor(() => expect(redirectMock).toHaveBeenCalledTimes(1));
     expect(screen.queryByText('Required agreement is missing.')).toBeNull();
+  });
+
+  it('503 REQUIRED_AGREEMENT_UNAVAILABLE 은 이동하지 않고 서버의 영어 원문 대신 번역된 일시 오류 문구를 보여 준다', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(503, UNAVAILABLE)));
+    render(<CandyHistoryClient />);
+    expect(await screen.findByText('required_agreement_error_unavailable')).toBeTruthy();
+    expect(screen.queryByText('Could not check.')).toBeNull();
+    expect(redirectMock).not.toHaveBeenCalled();
   });
 });

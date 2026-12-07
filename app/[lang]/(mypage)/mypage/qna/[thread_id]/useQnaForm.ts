@@ -3,7 +3,12 @@
 import { useState, useRef, startTransition } from 'react';
 import { QnaAttachments as QnaAttachment } from '@/types/interfaces';
 import { generateVideoThumbnail, UiQnaMessage, QnaThreadWithRelations } from './qna-utils';
-import { isRequiredAgreementResponse, redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
+import {
+  isRequiredAgreementResponse,
+  redirectToRequiredAgreement,
+  REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
+} from '@/lib/required-agreement/handle-required-agreement';
+import { useLanguageStore } from '@/stores/languageStore';
 
 interface UseQnaFormParams {
   thread: QnaThreadWithRelations;
@@ -13,6 +18,7 @@ interface UseQnaFormParams {
 }
 
 export function useQnaForm({ thread, messages, setMessages, addOptimisticMessage }: UseQnaFormParams) {
+  const { t } = useLanguageStore();
   const [attachments, setAttachments] = useState<File[]>([]);
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const [fileObjectUrls, setFileObjectUrls] = useState<string[]>([]);
@@ -191,9 +197,12 @@ export function useQnaForm({ thread, messages, setMessages, addOptimisticMessage
     }
 
     if (!isSuccess) {
-        const errorMessage = typeof result?.error === 'string' && result.error
-          ? result.error
-          : 'Unknown error';
+        // 동의 상태 조회 실패(503)는 서버의 영어 설명 대신 번역된 일시 오류 문구로 보여 준다(아래 반환값에서 번역).
+        const errorMessage = result?.code === REQUIRED_AGREEMENT_UNAVAILABLE_CODE
+          ? REQUIRED_AGREEMENT_UNAVAILABLE_CODE
+          : typeof result?.error === 'string' && result.error
+            ? result.error
+            : 'Unknown error';
         console.error(errorMessage);
         setSubmitError(errorMessage);
         setMessages(prev => prev.filter(m => m.id !== optimisticMessage.id));
@@ -218,7 +227,10 @@ export function useQnaForm({ thread, messages, setMessages, addOptimisticMessage
     attachments,
     previewUrls,
     isSubmitting,
-    submitError,
+    // 번역은 그릴 때 한다. 언어가 바뀌거나 번역이 늦게 로드돼도 맞는 문구가 나온다.
+    submitError: submitError === REQUIRED_AGREEMENT_UNAVAILABLE_CODE
+      ? t('required_agreement_error_unavailable') || 'required_agreement_error_unavailable'
+      : submitError,
     fileInputRef,
     formRef,
     handleFileChange,

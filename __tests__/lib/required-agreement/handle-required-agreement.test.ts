@@ -10,11 +10,21 @@ const getState = vi.fn();
 vi.mock('@/lib/supabase/auth-store', () => ({
   AuthStore: { getInstance: () => ({ getState }) },
 }));
+// 서버 액션 거절 뒤 동의 상태 재확인(redirectIfAgreementRequired)용 브라우저 모듈 모의.
+const readBrowserIdentity = vi.fn();
+const rpc = vi.fn();
+vi.mock('@/lib/required-agreement/browser-identity', () => ({
+  readBrowserIdentity: (...args: unknown[]) => readBrowserIdentity(...args),
+}));
+vi.mock('@/lib/required-agreement/browser-transport', () => ({
+  browserAgreementTransport: { rpc: (...args: unknown[]) => rpc(...args) },
+}));
 
 import {
   hasLoadedMemberProfile,
   isRequiredAgreementResponse,
   isRequiredAgreementResult,
+  redirectIfAgreementRequired,
   redirectToRequiredAgreement,
   REQUIRED_AGREEMENT_CODE,
   REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
@@ -140,5 +150,66 @@ describe('hasLoadedMemberProfile', () => {
   it('상태를 읽지 못하면 false 다', async () => {
     getState.mockImplementation(() => { throw new Error('boom'); });
     await expect(hasLoadedMemberProfile('user-1')).resolves.toBe(false);
+  });
+});
+
+/**
+ * 서버 액션은 페이지 주소로 가는 POST 라, 동의 전 회원에게는 미들웨어가 액션 실행 전에 JSON 403/503 으로 답한다.
+ * Next 클라이언트는 이를 일반 오류로 던진다. 호출부는 거절을 받으면 동의 상태를 직접 다시 읽어 판단한다.
+ */
+describe('redirectIfAgreementRequired', () => {
+  const IDENTITY = { key: 'user-1:s1', userId: 'user-1', accessToken: 'token-1', sessionId: 's1', email: null };
+  const T = '2026-12-01T00:00:00Z';
+
+  beforeEach(() => {
+    readBrowserIdentity.mockReset();
+    rpc.mockReset();
+    readBrowserIdentity.mockResolvedValue(IDENTITY);
+  });
+
+  it('동의가 끝나지 않았으면 동의 화면으로 한 번 가고 redirected 다', async () => {
+    rpc.mockResolvedValue({ data: { user_id: 'user-1', agreed: false, terms: null, privacy: null }, error: null });
+    const { win, assign } = fakeWindow('/ko/mypage/qna/new');
+    await expect(redirectIfAgreementRequired(win)).resolves.toBe('redirected');
+    expect(rpc).toHaveBeenCalledWith('get_required_agreement_status', {}, 'token-1');
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/ko/required-agreement?returnTo=%2Fko%2Fmypage%2Fqna%2Fnew');
+  });
+
+  it('조회가 권한 거절(FORBIDDEN)이면 동의 화면으로 가고 redirected 다', async () => {
+    rpc.mockResolvedValue({ data: null, error: { code: '42501' } });
+    const { win, assign } = fakeWindow('/ko/star-candy');
+    await expect(redirectIfAgreementRequired(win)).resolves.toBe('redirected');
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('그 밖의 조회 실패는 이동하지 않고 unavailable 이다', async () => {
+    rpc.mockResolvedValue({ data: null, error: { code: '40001' } });
+    const first = fakeWindow('/ko/star-candy');
+    await expect(redirectIfAgreementRequired(first.win)).resolves.toBe('unavailable');
+    expect(first.assign).not.toHaveBeenCalled();
+
+    rpc.mockRejectedValue(new TypeError('Failed to fetch'));
+    const second = fakeWindow('/ko/star-candy');
+    await expect(redirectIfAgreementRequired(second.win)).resolves.toBe('unavailable');
+    expect(second.assign).not.toHaveBeenCalled();
+
+    readBrowserIdentity.mockRejectedValue(new Error('BROWSER_SESSION_UNAVAILABLE'));
+    const third = fakeWindow('/ko/star-candy');
+    await expect(redirectIfAgreementRequired(third.win)).resolves.toBe('unavailable');
+    expect(third.assign).not.toHaveBeenCalled();
+  });
+
+  it('세션이 없거나 동의가 끝났으면 이동하지 않고 not-required 다', async () => {
+    readBrowserIdentity.mockResolvedValueOnce(null);
+    const first = fakeWindow('/ko/star-candy');
+    await expect(redirectIfAgreementRequired(first.win)).resolves.toBe('not-required');
+    expect(rpc).not.toHaveBeenCalled();
+    expect(first.assign).not.toHaveBeenCalled();
+
+    rpc.mockResolvedValue({ data: { user_id: 'user-1', agreed: true, terms: T, privacy: T }, error: null });
+    const second = fakeWindow('/ko/star-candy');
+    await expect(redirectIfAgreementRequired(second.win)).resolves.toBe('not-required');
+    expect(second.assign).not.toHaveBeenCalled();
   });
 });

@@ -51,6 +51,28 @@ interface RefreshOptions {
 
 const OUTCOME_UNKNOWN_KINDS = new Set<RequiredAgreementErrorKind>(['OUTCOME_UNKNOWN', 'MISMATCH', 'CONTRACT']);
 
+/**
+ * 본인 탈퇴 응답의 처리 방향.
+ * reauth: 세션이 거절됐다. 삭제는 됐는데 응답만 잃었을 수 있어 신원을 다시 읽는다.
+ * unknown: 삭제 여부를 모른다. 새로 고침하면 미들웨어가 실제 상태를 정한다.
+ */
+type WithdrawOutcome = 'deleted' | 'reauth' | 'session-changed' | 'unknown' | 'failed';
+
+function withdrawOutcome(status: number, payload: unknown): WithdrawOutcome {
+  // JSON 이 아닌 본문은 프록시 오류 등이다. 삭제가 됐는지 모른다.
+  if (typeof payload !== 'object' || payload === null) return 'unknown';
+  const { success, code } = payload as { success?: unknown; code?: unknown };
+  if (status === 200 && success === true) return 'deleted';
+  if ((status === 401 && code === 'UNAUTHORIZED') || (status === 403 && code === 'SELF_DELETE_REJECTED')) {
+    return 'reauth';
+  }
+  if ((status === 409 && code === 'SESSION_CHANGED') || (status === 403 && code === 'SELF_ONLY')) {
+    return 'session-changed';
+  }
+  if ((status === 502 && code === 'SELF_DELETE_FAILED') || status === 503) return 'unknown';
+  return 'failed';
+}
+
 export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
   const client = useMemo(() => createRequiredAgreementClient(browserAgreementTransport), []);
   const target = safeReturnPath(returnTo, lang);
@@ -66,6 +88,8 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawAck, setWithdrawAck] = useState(false);
   const [withdrawFailed, setWithdrawFailed] = useState(false);
+  // 실패 문구와 함께 새로 고침 버튼을 보여 줄지. 삭제 여부를 모를 때만 true.
+  const [withdrawReloadable, setWithdrawReloadable] = useState(false);
 
   // 비동기 결과가 도착했을 때 대조하는 기준. 렌더를 기다리지 않도록 ref 로 둔다.
   const identityRef = useRef<BrowserAgreementIdentity | null>(null);
@@ -118,6 +142,7 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
     setWithdrawOpen(false);
     setWithdrawAck(false);
     setWithdrawFailed(false);
+    setWithdrawReloadable(false);
     return previous !== null;
   }, []);
 
@@ -267,8 +292,9 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
   );
 
   const submit = useCallback(async () => {
-    const current = identityRef.current;
-    if (!current || phase !== 'required') return;
+    // 사용자가 본 신원에 묶는다. 재확인이 렌더 전에 ref 를 다른 계정으로 바꿨으면 보내지 않는다.
+    const current = identity;
+    if (!current || identityRef.current?.key !== current.key || phase !== 'required') return;
     if (!termsChecked || !privacyChecked) {
       setNotice('INVALID');
       return;
@@ -316,6 +342,7 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
     confirmIdentity,
     goSignedOut,
     goToReturn,
+    identity,
     phase,
     privacyChecked,
     refresh,
@@ -335,6 +362,7 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
     setWithdrawOpen(true);
     setWithdrawAck(false);
     setWithdrawFailed(false);
+    setWithdrawReloadable(false);
   }, []);
 
   const cancelWithdraw = useCallback(() => {
@@ -342,14 +370,21 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
     setWithdrawOpen(false);
     setWithdrawAck(false);
     setWithdrawFailed(false);
+    setWithdrawReloadable(false);
+  }, []);
+
+  const reloadPage = useCallback(() => {
+    window.location.reload();
   }, []);
 
   const confirmWithdraw = useCallback(async () => {
-    const current = identityRef.current;
-    if (!current || !withdrawAck) return;
+    // 확인 체크를 한 그 계정만 탈퇴한다. ref 가 다른 계정으로 바뀌었으면 요청하지 않는다.
+    const current = identity;
+    if (!current || identityRef.current?.key !== current.key || !withdrawAck) return;
     const lock = acquire('withdraw');
     if (!lock) return;
     setWithdrawFailed(false);
+    setWithdrawReloadable(false);
     const key = current.key;
     const fresh = await confirmIdentity(current);
     if (fresh === null) {
@@ -362,7 +397,7 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
       setWithdrawFailed(true);
       return;
     }
-    let deleted = false;
+    let outcome: WithdrawOutcome;
     try {
       const response = await fetch(SELF_DELETE_API_PATH, {
         method: 'POST',
@@ -371,25 +406,39 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: fresh.userId, sessionId: fresh.sessionId, confirmation: SELF_DELETE_CONFIRMATION }),
       });
-      let payload: { success?: unknown } | null = null;
+      let payload: unknown = null;
       try {
         payload = await response.json();
       } catch {
         payload = null;
       }
-      deleted = response.status === 200 && payload?.success === true;
+      outcome = withdrawOutcome(response.status, payload);
     } catch {
-      deleted = false;
+      // 요청이 서버에 닿았는지 모른다.
+      outcome = 'unknown';
     }
-    if (deleted) {
+    if (outcome === 'deleted') {
       // 계정은 이미 삭제됐다. 이 브라우저의 세션이 아직 그 세션일 때만 지운다.
       await signOutLocalIfCurrent(key);
       window.location.replace(loginPath);
       return;
     }
     release(lock);
-    if (mountedRef.current && identityRef.current?.key === key) setWithdrawFailed(true);
-  }, [acquire, confirmIdentity, loginPath, release, withdrawAck]);
+    if (!mountedRef.current || identityRef.current?.key !== key) return;
+    if (outcome === 'reauth') {
+      // 세션이 남아 있으면 실패 문구를 두고, 없으면 refresh 가 로그인으로 보낸다.
+      setWithdrawFailed(true);
+      void refresh();
+    } else if (outcome === 'session-changed') {
+      // 서버가 본 세션이 화면의 세션과 다르다. 확인을 다시 받도록 패널을 닫는다.
+      setWithdrawOpen(false);
+      setWithdrawAck(false);
+      void refresh({ afterSessionChange: true });
+    } else {
+      setWithdrawFailed(true);
+      setWithdrawReloadable(outcome === 'unknown');
+    }
+  }, [acquire, confirmIdentity, identity, loginPath, refresh, release, withdrawAck]);
 
   return {
     phase,
@@ -410,6 +459,8 @@ export function useRequiredAgreement({ lang, returnTo, reason }: Options) {
     withdrawOpen,
     withdrawAck,
     withdrawFailed,
+    withdrawReloadable,
+    reloadPage,
     setWithdrawAck,
     openWithdraw,
     cancelWithdraw,

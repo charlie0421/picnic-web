@@ -36,6 +36,23 @@ export function isPageGatePath(pathname: string): boolean {
   return agreementPathKind(pathname) !== 'exempt';
 }
 
+/** getClaims 오류가 Auth 일시 장애인지. 세션 없음·무효·만료 같은 오류는 아니다. */
+export function isTransientAuthError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, status } = error as { name?: unknown; status?: unknown };
+  if (name === 'AuthRetryableFetchError') return true;
+  return typeof status === 'number' && (status === 0 || status === 408 || status === 429 || status >= 500);
+}
+
+/**
+ * 검증된 사용자가 없을 때의 판정 값. 세션 쿠키가 있는데 Auth 가 일시 장애면 로그인 상태를 모르는 것이다.
+ * 이때 통과시키면 회원 화면이 서버에서 다시 사용자를 읽어 동의 확인 없이 그린다(D3). null 이면 지금처럼 통과다.
+ */
+export function claimsFailureGate(input: { error: unknown; hasSessionCookie: boolean; pathname: string }): AgreementGate | null {
+  if (!input.hasSessionCookie || !isTransientAuthError(input.error) || !isPageGatePath(input.pathname)) return null;
+  return 'unavailable';
+}
+
 const pass: PageGateDecision = { action: 'pass' };
 const redirect = (location: string): PageGateDecision => ({ action: 'redirect', location });
 

@@ -48,7 +48,8 @@ function isSameOriginRequest(req: NextRequest): boolean {
     return false;
   }
   if (originUrl.origin !== req.nextUrl.origin) return false;
-  // 보내지 않는 오래된 브라우저는 Origin 일치로 판단한다. 보냈다면 same-origin 이어야 한다.
+  // 규칙: Origin 정확 일치가 통제다. Sec-Fetch-Site 가 없으면 받고(오래된 브라우저는 보내지 않는다),
+  // 있으면 same-origin 만 받는다(same-site·cross-site·none 은 거절). 의도한 동작이다(F18).
   const fetchSite = req.headers.get('sec-fetch-site');
   return fetchSite === null || fetchSite === 'same-origin';
 }
@@ -75,11 +76,14 @@ function errorName(error: unknown): string {
     : 'unknown';
 }
 
-/** D10: 외부 심사자가 함께 쓰는 결제 심사 계정은 웹에서 탈퇴할 수 없다. 심사 설정이 꺼져 있으면 막지 않는다. */
+/**
+ * D10: 외부 심사자가 함께 쓰는 결제 심사 계정은 웹에서 탈퇴할 수 없다.
+ * 심사 사용자 id 는 이메일 설정과 상관없이 막는다. 이메일 비교만 심사 설정(reviewLoginEmail)이 켜져 있을 때 한다.
+ */
 function isReviewerAccount(user: { id: string; email?: string | null }): boolean {
+  if (isReviewAccount(user.id)) return true;
   const reviewEmail = reviewLoginEmail();
   if (!reviewEmail) return false;
-  if (isReviewAccount(user.id)) return true;
   return typeof user.email === 'string' && user.email.trim().toLowerCase() === reviewEmail;
 }
 

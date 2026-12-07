@@ -7,7 +7,7 @@
  * 저장이 확인되면 원래 화면으로 돌아간다. 동의하지 않는 회원은 로그아웃하거나 탈퇴할 수 있다.
  * 모양은 로그인 화면(LoginScreen)을 따른다.
  */
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import Image from 'next/image';
 import { useParams, useSearchParams } from 'next/navigation';
 import { SUPPORTED_LANGUAGES } from '@/config/settings';
@@ -61,6 +61,20 @@ export default function RequiredAgreementScreen() {
     withdrawing,
     busy,
   } = screen;
+
+  // 패널이 열리고 닫힐 때 누르던 버튼이 사라져 포커스를 잃지 않게 옮긴다.
+  const withdrawHeadingRef = useRef<HTMLHeadingElement>(null);
+  const withdrawLinkRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef(false);
+  const withdrawOpen = screen.withdrawOpen;
+  useEffect(() => {
+    if (withdrawOpen) {
+      withdrawHeadingRef.current?.focus();
+    } else if (returnFocusRef.current) {
+      returnFocusRef.current = false;
+      withdrawLinkRef.current?.focus();
+    }
+  }, [withdrawOpen]);
 
   const signOutButton = (
     <button type='button' className={SECONDARY_BUTTON} onClick={() => void logout()} disabled={busy}>
@@ -215,6 +229,7 @@ export default function RequiredAgreementScreen() {
         {!screen.withdrawOpen ? (
           <button
             type='button'
+            ref={withdrawLinkRef}
             className='text-xs text-gray-500 underline hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50'
             onClick={screen.openWithdraw}
             disabled={busy}
@@ -226,7 +241,12 @@ export default function RequiredAgreementScreen() {
             className='space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-left'
             aria-labelledby='required-agreement-withdraw-title'
           >
-            <h2 id='required-agreement-withdraw-title' className='text-sm font-bold text-red-800'>
+            <h2
+              id='required-agreement-withdraw-title'
+              ref={withdrawHeadingRef}
+              tabIndex={-1}
+              className='text-sm font-bold text-red-800 focus:outline-none'
+            >
               {t('required_agreement_withdraw_title')}
             </h2>
             <p className='text-sm text-red-800'>{t('required_agreement_withdraw_warning')}</p>
@@ -245,6 +265,12 @@ export default function RequiredAgreementScreen() {
                 {t('required_agreement_withdraw_failed')}
               </p>
             )}
+            {screen.withdrawFailed && screen.withdrawReloadable && (
+              // 삭제 여부를 모른다. 새로 고치면 미들웨어가 실제 상태(삭제된 계정은 로그아웃)를 정한다.
+              <button type='button' className={SECONDARY_BUTTON} onClick={screen.reloadPage} disabled={busy}>
+                {t('required_agreement_retry')}
+              </button>
+            )}
             <div className='flex gap-2'>
               <button
                 type='button'
@@ -257,7 +283,10 @@ export default function RequiredAgreementScreen() {
               <button
                 type='button'
                 className='flex-1 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-400'
-                onClick={screen.cancelWithdraw}
+                onClick={() => {
+                  returnFocusRef.current = true;
+                  screen.cancelWithdraw();
+                }}
                 disabled={busy}
               >
                 {t('required_agreement_withdraw_cancel')}

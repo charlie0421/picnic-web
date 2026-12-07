@@ -5,7 +5,11 @@ import Link from 'next/link';
 import { Dialog } from '@/components/ui/Dialog';
 import { portOneService } from '@/lib/payment/portone';
 import { openReviewWindow } from '@/lib/payment/portone-hosted/review-window';
-import { isRequiredAgreementResult, redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
+import {
+  isRequiredAgreementResult,
+  redirectIfAgreementRequired,
+  redirectToRequiredAgreement,
+} from '@/lib/required-agreement/handle-required-agreement';
 import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
 import styles from './PortOneHostedCheckout.module.css';
 
@@ -49,6 +53,10 @@ export function PortOneReviewWindow({ productId, preview, language, t, onClose }
         redirectUrl: window.location.origin + '/portone-return.html?lang=' + encodeURIComponent(language) });
       if (active.current) onClose();
     } catch {
+      // 동의 전 회원의 액션 POST 는 미들웨어가 JSON 403 으로 거절해 Next 가 일반 오류로 던진다(PICNIC-3353).
+      // 동의 상태를 다시 읽어, 동의 화면으로 보냈으면 실패 문구 없이 멈춘다.
+      // 상태를 읽지 못함(unavailable)과 동의와 무관한 실패는 평소 실패 문구로 보여 준다.
+      if (await redirectIfAgreementRequired() === 'redirected') return;
       if (active.current) setFailed(true);
     } finally {
       inFlight.current = false;

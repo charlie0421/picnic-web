@@ -70,6 +70,7 @@ function deferred<T>() {
 }
 
 const replace = vi.fn();
+const reload = vi.fn();
 const fetchMock = vi.fn();
 const originalLocation = window.location;
 
@@ -94,6 +95,7 @@ beforeEach(() => {
   signOutLocalIfCurrent.mockReset();
   logout.mockReset();
   replace.mockReset();
+  reload.mockReset();
   fetchMock.mockReset();
   readBrowserIdentity.mockResolvedValue(identity());
   readStatus.mockResolvedValue(pending());
@@ -102,7 +104,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'location', {
     configurable: true,
     writable: true,
-    value: { ...originalLocation, pathname: '/ko/required-agreement', search: '', replace },
+    value: { ...originalLocation, pathname: '/ko/required-agreement', search: '', replace, reload },
   });
 });
 
@@ -272,6 +274,37 @@ describe('RequiredAgreementScreen', () => {
     expect(termsBox()).not.toBeChecked();
   });
 
+  it('동의 화면에서 포커스 재확인 결과 세션이 없으면 로그인 화면으로 가고 제출하지 않는다', async () => {
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+
+    readBrowserIdentity.mockResolvedValue(null);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/login'));
+    expect(screen.queryByRole('button', { name: 'required_agreement_submit' })).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('포커스 없이 계정이 바뀐 뒤 제출하면 이전 토큰으로 보내지 않고 체크를 지우며 안내한다', async () => {
+    await renderRequired();
+    fireEvent.click(termsBox());
+    fireEvent.click(privacyBox());
+
+    readBrowserIdentity.mockResolvedValue(identity(USER_2, 's9', 'other@example.com'));
+    readStatus.mockResolvedValue(pending(USER_2));
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByText('other@example.com')).toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+    expect(termsBox()).not.toBeChecked();
+    expect(privacyBox()).not.toBeChecked();
+    expect(screen.getByText('required_agreement_error_session_changed')).toBeInTheDocument();
+  });
+
   it('세션이 없으면 로그인 화면으로 간다', async () => {
     readBrowserIdentity.mockResolvedValue(null);
     render(<RequiredAgreementScreen />);
@@ -402,6 +435,134 @@ describe('RequiredAgreementScreen', () => {
       fireEvent.click(confirm);
       expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_withdraw_failed');
       expect(replace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['다른 사용자', identity(USER_2, 's9', 'other@example.com')],
+      ['같은 사용자의 다른 세션', identity(USER_1, 's2', 'fan@example.com')],
+    ])('탈퇴 직전 재확인이 %s 이면 탈퇴를 요청하지 않고 확인 체크를 푼다', async (_label, other) => {
+      const { ack, confirm } = await openWithdraw();
+      fireEvent.click(ack);
+
+      readBrowserIdentity.mockResolvedValue(other);
+      readStatus.mockResolvedValue(pending(other.userId));
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(readStatus).toHaveBeenLastCalledWith(expect.objectContaining({ key: other.key })));
+      await screen.findByRole('checkbox', { name: 'required_agreement_terms_label' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(screen.getByText('required_agreement_error_session_changed')).toBeInTheDocument();
+      // 패널이 닫히고 확인 체크가 사라진다. 다시 탈퇴하려면 새 계정으로 다시 확인해야 한다.
+      expect(screen.queryByRole('checkbox', { name: 'required_agreement_withdraw_ack' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'required_agreement_withdraw_confirm' })).not.toBeInTheDocument();
+    });
+
+    describe('탈퇴 응답 처리', () => {
+      const answer = (status: number, code?: string) =>
+        new Response(JSON.stringify(code ? { success: false, error: 'x', code } : { success: false }), { status });
+
+      async function confirmWith(response: () => Promise<Response>) {
+        fetchMock.mockImplementation(response);
+        const { ack, confirm } = await openWithdraw();
+        fireEvent.click(ack);
+        fireEvent.click(confirm);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      }
+
+      it.each([
+        [401, 'UNAUTHORIZED'],
+        [403, 'SELF_DELETE_REJECTED'],
+      ])('%i %s 이고 세션이 남아 있지 않으면 로그인 화면으로 간다', async (status, code) => {
+        await confirmWith(async () => {
+          // 삭제는 됐고 이 브라우저의 세션도 사라진 경우.
+          readBrowserIdentity.mockResolvedValue(null);
+          return answer(status, code);
+        });
+        await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/login'));
+        expect(signOutLocalIfCurrent).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [401, 'UNAUTHORIZED'],
+        [403, 'SELF_DELETE_REJECTED'],
+      ])('%i %s 이고 세션이 남아 있으면 신원과 상태를 다시 읽고 실패 문구를 보여 준다', async (status, code) => {
+        await confirmWith(async () => answer(status, code));
+        await waitFor(() => expect(readStatus).toHaveBeenCalledTimes(2));
+        // 첫 확인, 탈퇴 직전 확인, 응답 뒤 재확인.
+        expect(readBrowserIdentity).toHaveBeenCalledTimes(3);
+        expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_withdraw_failed');
+        expect(replace).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [409, 'SESSION_CHANGED'],
+        [403, 'SELF_ONLY'],
+      ])('%i %s 이면 세션 변경 안내와 함께 다시 읽고 확인 체크를 푼다', async (status, code) => {
+        await confirmWith(async () => answer(status, code));
+        await waitFor(() => expect(readStatus).toHaveBeenCalledTimes(2));
+        expect(await screen.findByText('required_agreement_error_session_changed')).toBeInTheDocument();
+        expect(screen.queryByRole('checkbox', { name: 'required_agreement_withdraw_ack' })).not.toBeInTheDocument();
+        expect(replace).not.toHaveBeenCalled();
+        expect(signOutLocalIfCurrent).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['502 SELF_DELETE_FAILED', async () => answer(502, 'SELF_DELETE_FAILED')],
+        ['503', async () => answer(503, 'AUTH_UNAVAILABLE')],
+        ['전송 오류', async () => Promise.reject(new TypeError('network'))],
+        ['JSON 이 아닌 본문', async () => new Response('<html>bad gateway</html>', { status: 502 })],
+        ['JSON 이 아닌 200 본문', async () => new Response('ok', { status: 200 })],
+      ])('%s 이면 실패 문구와 새로 고침 버튼을 보여 준다', async (_label, response) => {
+        await confirmWith(response);
+        expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_withdraw_failed');
+        const retry = screen.getByRole('button', { name: 'required_agreement_retry' });
+        expect(reload).not.toHaveBeenCalled();
+        fireEvent.click(retry);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(replace).not.toHaveBeenCalled();
+        expect(signOutLocalIfCurrent).not.toHaveBeenCalled();
+        expect(readStatus).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['400 CONFIRMATION_REQUIRED', async () => answer(400, 'CONFIRMATION_REQUIRED')],
+        ['403 SELF_DELETE_NOT_ALLOWED', async () => answer(403, 'SELF_DELETE_NOT_ALLOWED')],
+        ['200 success 아님', async () => new Response(JSON.stringify({ success: false }), { status: 200 })],
+      ])('%s 이면 실패 문구만 보여 주고 머문다', async (_label, response) => {
+        await confirmWith(response);
+        expect(await screen.findByRole('alert')).toHaveTextContent('required_agreement_withdraw_failed');
+        expect(screen.queryByRole('button', { name: 'required_agreement_retry' })).not.toBeInTheDocument();
+        expect(readStatus).toHaveBeenCalledTimes(1);
+        expect(readBrowserIdentity).toHaveBeenCalledTimes(2);
+        expect(replace).not.toHaveBeenCalled();
+        expect(signOutLocalIfCurrent).not.toHaveBeenCalled();
+      });
+    });
+
+    it('패널을 열면 제목으로 포커스가 가고, 취소하면 탈퇴 링크로 돌아온다', async () => {
+      await renderRequired();
+      const link = screen.getByRole('button', { name: 'required_agreement_withdraw_link' });
+      link.focus();
+      fireEvent.click(link);
+      const heading = screen.getByRole('heading', { name: 'required_agreement_withdraw_title' });
+      expect(heading).toHaveFocus();
+      expect(heading).toHaveAttribute('tabindex', '-1');
+
+      fireEvent.click(screen.getByRole('button', { name: 'required_agreement_withdraw_cancel' }));
+      expect(screen.getByRole('button', { name: 'required_agreement_withdraw_link' })).toHaveFocus();
+    });
+
+    it('성공 뒤 저장된 세션이 다른 계정이면 그 세션은 로그아웃하지 않고 로그인 화면으로 간다', async () => {
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+      signOutLocalIfCurrent.mockResolvedValue(false);
+      const { ack, confirm } = await openWithdraw();
+      fireEvent.click(ack);
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(replace).toHaveBeenCalledWith('/ko/login'));
+      expect(signOutLocalIfCurrent).toHaveBeenCalledTimes(1);
+      expect(signOutLocalIfCurrent).toHaveBeenCalledWith(`${USER_1}:s1`);
+      expect(logout).not.toHaveBeenCalled();
     });
   });
 });

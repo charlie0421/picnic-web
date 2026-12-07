@@ -32,8 +32,16 @@ vi.mock('@/lib/supabase/client', () => ({
 // PICNIC-3353 D12: 프로필 언어 쓰기는 회원 프로필이 로드됐을 때(동의한 회원)만 한다.
 // 기본값은 기존 시나리오의 사용자(synthetic-user)가 동의해 프로필이 로드된 상태다.
 let loadedProfile: { id: string } | null = { id: 'synthetic-user' };
+// 프로필 요청은 보통 idle 콜백 시점에 아직 진행 중이다. 인증 저장소의 로드 함수는 진행 중인 요청을 재사용한다.
+// 기본값은 이미 로드된 상태를 그대로 돌려준다.
+const loadUserProfile = vi.fn(async (_userId: string): Promise<{ id: string } | null> => loadedProfile);
 vi.mock('@/lib/supabase/auth-store', () => ({
-  AuthStore: { getInstance: () => ({ getState: () => ({ userProfile: loadedProfile }) }) },
+  AuthStore: {
+    getInstance: () => ({
+      getState: () => ({ userProfile: loadedProfile }),
+      loadUserProfile: (userId: string) => loadUserProfile(userId),
+    }),
+  },
 }));
 
 import { LanguageSyncProvider } from '@/components/providers/LanguageSyncProvider';
@@ -139,6 +147,46 @@ describe('first-visit preference persistence and idle cleanup', () => {
     expect(fromTable).not.toHaveBeenCalled(); expect(updateProfile).not.toHaveBeenCalled(); view.unmount();
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); clearLocaleCookie(); });
+  // PICNIC-3353 F4: 한 번의 스냅숏으로 판정하면 진행 중인 프로필 요청 때문에 쓰기를 건너뛰고,
+  // 그 사이 locale 쿠키가 생겨 다시 시도하지 않는다. 프로필 로드를 기다린다.
+  it('writes user_profiles.language once after the in-flight profile load resolves for the same user', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    loadedProfile=null;
+    let resolveProfile: (profile: { id: string } | null) => void = () => {};
+    loadUserProfile.mockImplementationOnce(() => new Promise(resolve => { resolveProfile = resolve; }));
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(updateProfile).not.toHaveBeenCalled();
+    await act(async () => { resolveProfile({id:'synthetic-user'}); await vi.advanceTimersByTimeAsync(0); });
+    expect(loadUserProfile).toHaveBeenCalledWith('synthetic-user');
+    expect(updateProfile).toHaveBeenCalledTimes(1); expect(updateProfile).toHaveBeenCalledWith({language:'ko'});
+    view.unmount();
+  });
+  it('does not write user_profiles.language when the profile load resolves null (member has not agreed)', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    loadedProfile=null;
+    let resolveProfile: (profile: { id: string } | null) => void = () => {};
+    loadUserProfile.mockImplementationOnce(() => new Promise(resolve => { resolveProfile = resolve; }));
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => { resolveProfile(null); await vi.advanceTimersByTimeAsync(0); });
+    expect(fromTable).not.toHaveBeenCalled(); expect(updateProfile).not.toHaveBeenCalled();
+    view.unmount();
+  });
+  it('does not write when the loaded profile belongs to another user', async () => {
+    vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+    getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+    loadedProfile={id:'other-user'};
+    const view=render(<LanguageSyncProvider initialLanguage="ko">first</LanguageSyncProvider>);
+    currentLanguage='ko'; view.rerender(<LanguageSyncProvider initialLanguage="ko">second</LanguageSyncProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(updateProfile).not.toHaveBeenCalled();
+    view.unmount();
+  });
   it('preserves preference persistence when hydration already selected the device language', async () => {
     vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
     getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});

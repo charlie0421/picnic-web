@@ -238,6 +238,205 @@ describe('middleware required-agreement gate', () => {
     expect(response.headers.get('location')).toBeNull();
   });
 
+  describe('the claims check fails', () => {
+    /** /auth/v1/user(HS 토큰의 getClaims 검증)만 바꾸고 나머지는 가짜 서버로 보낸다. */
+    const failUserCheck = (reply: () => Promise<Response>) => {
+      const inner = server.fetch;
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes('/auth/v1/user')) return reply();
+        return inner(input, init);
+      }));
+    };
+    const networkDown = () => Promise.reject(new TypeError('fetch failed'));
+    const authDown = async () => new Response(JSON.stringify({ message: 'down' }), { status: 503, headers: { 'content-type': 'application/json' } });
+    const badJwt = async () =>
+      new Response(JSON.stringify({ code: 'bad_jwt', message: 'invalid JWT' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json', 'x-supabase-api-version': '2024-01-01' },
+      });
+
+    it('a transient fault on GET /ko/mypage goes to the agreement page with reason=unavailable', async () => {
+      start('current', 'agreed');
+      failUserCheck(networkDown);
+      const response = await visit(signedIn(), '/ko/mypage?tab=a');
+      expect(response.status).toBe(307);
+      expect(locationOf(response)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fmypage%3Ftab%3Da&reason=unavailable');
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('a transient fault (HTTP 503) on HEAD /ko/mypage is redirected like GET', async () => {
+      start('current', 'agreed');
+      failUserCheck(authDown);
+      const response = await visit(signedIn(), '/ko/mypage', { method: 'HEAD' });
+      expect(response.status).toBe(307);
+      expect(locationOf(response)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fmypage&reason=unavailable');
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('a transient fault on GET /ko/vote passes', async () => {
+      start('current', 'agreed');
+      failUserCheck(authDown);
+      const response = await visit(signedIn(), '/ko/vote');
+      expect(passed(response)).toBe(true);
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('a transient fault on POST gets a retryable 503', async () => {
+      start('current', 'agreed');
+      failUserCheck(networkDown);
+      const response = await visit(signedIn(), '/ko/vote', { method: 'POST' });
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect((await response.json()).code).toBe('REQUIRED_AGREEMENT_UNAVAILABLE');
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('a transient fault on an exempt path passes', async () => {
+      start('current', 'agreed');
+      failUserCheck(networkDown);
+      const response = await visit(signedIn(), '/ko/terms');
+      expect(passed(response)).toBe(true);
+    });
+
+    it('a signed-out GET /ko/mypage (no session cookie) is unchanged', async () => {
+      start(null, 'required');
+      failUserCheck(networkDown);
+      const response = await visit(new Browser(), '/ko/mypage');
+      expect(passed(response)).toBe(true);
+      expect(server.agreementTokens).toEqual([]);
+    });
+
+    it('a non-transient claims error with a session cookie is unchanged', async () => {
+      start('current', 'required');
+      failUserCheck(badJwt);
+      const browser = signedIn();
+      const response = await visit(browser, '/ko/mypage');
+      expect(passed(response)).toBe(true);
+      expect(server.agreementTokens).toEqual([]);
+      expect(browser.hostSession()?.refresh_token).toBe('current');
+    });
+  });
+
+  describe('the status read has a time limit', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** 상태 RPC 가 끝나지 않는다. 요청이 도착하면 statusSeen 이 풀린다. */
+    const hangStatus = () => {
+      const inner = server.fetch;
+      let seen!: () => void;
+      const statusSeen = new Promise<void>((resolve) => { seen = resolve; });
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes('/rpc/get_required_agreement_status')) {
+          seen();
+          return new Promise<Response>(() => {});
+        }
+        return inner(input, init);
+      }));
+      return statusSeen;
+    };
+    const settledFlag = (promise: Promise<unknown>) => {
+      const state = { settled: false };
+      promise.then(() => { state.settled = true; }, () => { state.settled = true; });
+      return state;
+    };
+
+    it('GET /ko/mypage gets the reason=unavailable redirect once 2000 ms pass', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      start('current', 'agreed');
+      const statusSeen = hangStatus();
+      const pending = visit(signedIn(), '/ko/mypage');
+      const state = settledFlag(pending);
+      await statusSeen;
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(state.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const response = await pending;
+      expect(response.status).toBe(307);
+      expect(locationOf(response)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fmypage&reason=unavailable');
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+    });
+
+    it('GET /ko/vote passes once 2000 ms pass', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      start('current', 'agreed');
+      const statusSeen = hangStatus();
+      const pending = visit(signedIn(), '/ko/vote');
+      const state = settledFlag(pending);
+      await statusSeen;
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(state.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(passed(await pending)).toBe(true);
+    });
+
+    it('a read that answers in time decides as before and leaves no timer behind', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      start('current', 'required');
+      const response = await visit(signedIn(), '/ko/vote/12');
+      expect(response.status).toBe(307);
+      expect(locationOf(response)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fvote%2F12');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('the withdrawn lookup fails while the status is required', () => {
+    const failProfile = (reply: () => Promise<Response>) => {
+      const inner = server.fetch;
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes('/rest/v1/user_profiles')) return reply();
+        return inner(input, init);
+      }));
+    };
+    const failures = [
+      ['a network error', () => failProfile(() => Promise.reject(new TypeError('fetch failed')))],
+      ['HTTP 500', () => { server.profileFails = true; }],
+    ] as const;
+    // postgrest-js 는 실패한 GET 을 1초·2초·4초 뒤 다시 보낸다. 가짜 시계로 기다림을 건너뛴다.
+    const settle = async (pending: Promise<Response>) => {
+      await vi.advanceTimersByTimeAsync(7000);
+      return pending;
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each(failures)('%s: GET /ko/vote still goes to the agreement page', async (_label, fail) => {
+      start('current', 'required');
+      fail();
+      const response = await settle(visit(signedIn(), '/ko/vote'));
+      expect(response.status).toBe(307);
+      expect(locationOf(response)).toBe('/ko/required-agreement?returnTo=%2Fko%2Fvote');
+    });
+
+    it.each(failures)('%s: POST /ko/vote still gets 403 REQUIRED_AGREEMENT', async (_label, fail) => {
+      start('current', 'required');
+      fail();
+      const response = await settle(visit(signedIn(), '/ko/vote', { method: 'POST' }));
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).toBe('REQUIRED_AGREEMENT');
+    });
+  });
+
+  it('an in-app browser goes to /open-in-browser before the agreement check', async () => {
+    start('current', 'required');
+    const response = await visit(signedIn(), '/ko/vote', {
+      headers: { 'user-agent': 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 KAKAOTALK 10.0.0' },
+    });
+    expect(locationOf(response)).toBe('/open-in-browser?returnTo=%2Fko%2Fvote');
+    expect(server.agreementTokens).toEqual([]);
+  });
+
   it.each(['/auth/callback/google?code=oauth-code', '/auth/callback?code=oauth-code'])('the OAuth code callback %s makes no status call and passes untouched', async (path) => {
     start('current', 'required');
     const response = await visit(signedIn(), path);

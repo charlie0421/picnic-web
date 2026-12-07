@@ -196,6 +196,25 @@ describe('출처·형식 거절', () => {
     expect(h.getUser).not.toHaveBeenCalled();
   });
 
+  // F18 규칙: Origin 정확 일치가 통제다. Sec-Fetch-Site 가 없으면 받고, 있으면 same-origin 만 받는다.
+  it('규칙 1: 같은 출처 Origin 이고 Sec-Fetch-Site 가 없으면 받는다(오래된 브라우저)', async () => {
+    const res = await POST(request(validBody(), { origin: ORIGIN, 'sec-fetch-site': null }));
+    expect(res.status).toBe(200);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['same-site', 'cross-site', 'none', 'SAME-ORIGIN', ''])(
+    '규칙 2: Sec-Fetch-Site 가 있고 same-origin 이 아니면(%p) Origin 이 같아도 403 CROSS_ORIGIN_REJECTED',
+    async (fetchSite) => {
+      await expectRejected(
+        await POST(request(validBody(), { origin: ORIGIN, 'sec-fetch-site': fetchSite })),
+        403,
+        'CROSS_ORIGIN_REJECTED',
+      );
+      expect(h.getUser).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ['text/plain', { 'content-type': 'text/plain' }],
     ['form', { 'content-type': 'application/x-www-form-urlencoded' }],
@@ -310,6 +329,17 @@ describe('결제 심사 계정(D10)', () => {
     h.getUser.mockResolvedValue({ data: { user: { id: USER_ID, email: REVIEW_EMAIL, is_anonymous: false } }, error: null });
     const res = await POST(request());
     expect(res.status).toBe(200);
+  });
+
+  it('심사 계정 사용자 id 만 설정되고 이메일이 없어도 403 SELF_DELETE_NOT_ALLOWED', async () => {
+    vi.stubEnv('PORTONE_REVIEWER_USER_ID', USER_ID);
+    await expectRejected(await POST(request()), 403, 'SELF_DELETE_NOT_ALLOWED');
+  });
+
+  it('심사 사용자 id 와 이메일이 모두 없으면 일반 회원은 탈퇴할 수 있다', async () => {
+    const res = await POST(request());
+    expect(res.status).toBe(200);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
   });
 
   it('심사 설정이 켜져 있어도 다른 회원은 탈퇴할 수 있다', async () => {

@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { AgreementGate } from '@/lib/required-agreement/server';
-import { decidePageGate, isPageGatePath, pageGateResponse, type PageGateDecision } from '@/lib/required-agreement/page-gate';
+import { claimsFailureGate, decidePageGate, isPageGatePath, pageGateResponse, type PageGateDecision } from '@/lib/required-agreement/page-gate';
 
 const decide = (gate: AgreementGate, method: string, pathname: string, search = '', lang = 'ko'): PageGateDecision =>
   decidePageGate({ gate, method, pathname, search, lang });
@@ -136,6 +136,45 @@ describe('면제 경로와 화면이 아닌 경로', () => {
   ])('%s 는 판정 대상이다', (pathname) => {
     expect(isPageGatePath(pathname)).toBe(true);
   });
+});
+
+describe('claimsFailureGate — 검증된 사용자가 없을 때', () => {
+  const retryable = Object.assign(new Error('fetch failed'), { name: 'AuthRetryableFetchError', status: 0 });
+  const apiError = (status: number) => Object.assign(new Error('auth'), { name: 'AuthApiError', status });
+
+  it.each([
+    ['AuthRetryableFetchError', retryable],
+    ['status 0', apiError(0)],
+    ['status 408', apiError(408)],
+    ['status 429', apiError(429)],
+    ['status 500', apiError(500)],
+    ['status 503', apiError(503)],
+  ])('세션 쿠키가 있고 일시 장애(%s)면 unavailable', (_label, error) => {
+    expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/mypage' })).toBe('unavailable');
+    expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/vote' })).toBe('unavailable');
+  });
+
+  it.each([
+    ['세션 없음', Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400 })],
+    ['무효 토큰', apiError(401)],
+    ['권한 없음', apiError(403)],
+    ['만료 JWT', Object.assign(new Error('JWT has expired'), { name: 'AuthInvalidJwtError', status: 400 })],
+    ['오류 없음', null],
+    ['상태 없는 값', { name: 'Error' }],
+  ])('일시 장애가 아니면(%s) 판정하지 않는다', (_label, error) => {
+    expect(claimsFailureGate({ error, hasSessionCookie: true, pathname: '/ko/mypage' })).toBeNull();
+  });
+
+  it('세션 쿠키가 없으면 일시 장애여도 판정하지 않는다', () => {
+    expect(claimsFailureGate({ error: retryable, hasSessionCookie: false, pathname: '/ko/mypage' })).toBeNull();
+  });
+
+  it.each(['/ko/terms', '/ko/required-agreement', '/supabase-proxy/auth/v1/user', '/_next/data/x.json'])(
+    '판정 대상이 아닌 경로 %s 는 판정하지 않는다',
+    (pathname) => {
+      expect(claimsFailureGate({ error: retryable, hasSessionCookie: true, pathname })).toBeNull();
+    },
+  );
 });
 
 describe('pageGateResponse', () => {

@@ -67,6 +67,45 @@ export function redirectToRequiredAgreement(win: Window = globalThis.window): vo
   win.location.assign(agreementPagePath(languageOf(win, pathname), `${pathname}${search ?? ''}`));
 }
 
+export type AgreementRequirementCheck = 'redirected' | 'unavailable' | 'not-required';
+
+/**
+ * 서버 액션이 거절됐을 때 호출부가 부른다. 서버 액션은 페이지 주소로 가는 POST 라
+ * 동의 전 회원에게는 미들웨어가 JSON 403/503 으로 답하고, Next 클라이언트는 이를 일반 오류로 던진다.
+ * 그래서 응답 대신 동의 상태를 직접 다시 읽어 판단한다. 던지지 않는다.
+ *
+ * - 동의 미완료 또는 조회가 권한 거절(FORBIDDEN): 동의 화면으로 보내고 'redirected'.
+ * - 그 밖의 조회 실패: 'unavailable'(호출부의 일시 오류 상태).
+ * - 세션이 없거나 동의 완료: 'not-required'(원래 오류를 그대로 처리).
+ */
+export async function redirectIfAgreementRequired(
+  win: Window = globalThis.window,
+): Promise<AgreementRequirementCheck> {
+  try {
+    // 브라우저 Supabase 클라이언트를 끌고 오므로 거절이 났을 때만 불러온다.
+    const [identityModule, transportModule, clientModule, contractModule] = await Promise.all([
+      import('./browser-identity'),
+      import('./browser-transport'),
+      import('./client'),
+      import('./contract'),
+    ]);
+    const identity = await identityModule.readBrowserIdentity();
+    if (!identity) return 'not-required';
+    try {
+      const state = await clientModule
+        .createRequiredAgreementClient(transportModule.browserAgreementTransport)
+        .readStatus(identity);
+      if (contractModule.isAgreementComplete(state, identity.userId)) return 'not-required';
+    } catch (error) {
+      if (clientModule.requiredAgreementErrorKind(error) !== 'FORBIDDEN') return 'unavailable';
+    }
+    redirectToRequiredAgreement(win);
+    return 'redirected';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 /**
  * 현재 로그인 회원의 프로필이 로드됐는지(D12). `/api/user/profile` 이 200 이었다는 뜻이고,
  * 그 경로는 동의 전 회원에게 403 이라 동의한 회원임을 뜻한다.

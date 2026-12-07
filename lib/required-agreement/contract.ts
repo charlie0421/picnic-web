@@ -164,11 +164,14 @@ export function agreementPathKind(pathname: string): AgreementPathKind {
 }
 
 // 동의 뒤 돌아가면 안 되는 경로: API 와 Next 내부 경로. 면제 경로는 agreementPathKind 로 따로 거른다.
-const NON_RETURN_PREFIXES = ['/api', '/_next'];
+const NON_RETURN_SEGMENTS = new Set(['api', '_next']);
 
 const MAX_RETURN_LENGTH = 2048;
 
-/** 기본값은 `/${lang}`. 외부 URL·`//`·백슬래시·제어 문자·2048자 초과·`/api`·`/_next`·면제 경로는 기본값. */
+/**
+ * 기본값은 `/${lang}`. 외부 URL·`//`·백슬래시·제어 문자·`/api`·`/_next`·면제 경로는 기본값.
+ * 입력이 2048자를 넘거나, 돌려줄 경로를 encodeURIComponent 한 길이가 2048자를 넘어도 기본값.
+ */
 export function safeReturnPath(raw: string | null | undefined, lang: string): string {
   const fallback = `/${safeLang(lang)}`;
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_RETURN_LENGTH) return fallback;
@@ -193,13 +196,15 @@ export function safeReturnPath(raw: string | null | undefined, lang: string): st
   }
   if (decodedPath.startsWith('//') || decodedPath.includes('\\')) return fallback;
   if (url.pathname === '/') return fallback;
-  if (NON_RETURN_PREFIXES.some((prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) {
-    return fallback;
-  }
+  // 면제 검사처럼 푼 경로로 비교한다(/%61pi 도 /api). 대소문자는 라우터처럼 구분한다.
+  if (NON_RETURN_SEGMENTS.has(decodedPath.split('/')[1] ?? '')) return fallback;
   // 동의·로그인·약관 화면으로 돌아가면 왕복이 생기거나 동의 화면이 자기를 가리킨다.
   if (agreementPathKind(url.pathname) === 'exempt') return fallback;
 
-  return `${url.pathname}${url.search}${url.hash}`;
+  const target = `${url.pathname}${url.search}${url.hash}`;
+  // agreementPagePath 가 인코딩해 붙이므로 그 길이로도 제한한다. 한글은 인코딩하면 수십 배로 늘어 헤더 한도를 넘는다.
+  if (encodeURIComponent(target).length > MAX_RETURN_LENGTH) return fallback;
+  return target;
 }
 
 /** `/${lang}/required-agreement` + `returnTo`(기본값이면 생략) + `reason`. */

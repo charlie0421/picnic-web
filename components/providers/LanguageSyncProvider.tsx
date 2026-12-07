@@ -179,8 +179,17 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
               const { data: { user } } = await supabase.auth.getUser();
 
               // 필수 약관 동의 전에는 프로필에 쓰지 않는다(PICNIC-3353, D12). 프로필이 로드됐으면 동의한 회원이다.
-              const { hasLoadedMemberProfile } = await import('@/lib/required-agreement/handle-required-agreement');
-              if (user && await hasLoadedMemberProfile(user.id)) {
+              // 이 시점에는 프로필 요청이 보통 아직 진행 중이다. 한 번의 스냅숏으로 판정하면 쓰기를 건너뛰고
+              // locale 쿠키가 이미 생겨 다시 시도하지 않으므로, 저장소의 로드 함수(진행 중 요청 재사용)로 기다린다.
+              let memberProfileId: string | null = null;
+              if (user) {
+                const { AuthStore } = await import('@/lib/supabase/auth-store');
+                const store = AuthStore.getInstance();
+                const cached = store.getState().userProfile;
+                const profile = cached?.id === user.id ? cached : await store.loadUserProfile(user.id);
+                memberProfileId = profile?.id ?? null;
+              }
+              if (user && memberProfileId === user.id) {
                 // 언어 코드 정규화 (zh-cn -> zh, zh-tw -> zh-TW 등)
                 let normalizedLanguage: string = detectedLanguage;
                 if (detectedLanguage === 'zh-cn') {

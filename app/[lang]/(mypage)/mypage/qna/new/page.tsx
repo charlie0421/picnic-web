@@ -14,6 +14,11 @@ import {
   redirectToRequiredAgreement,
   REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
 } from '@/lib/required-agreement/handle-required-agreement';
+import { withRequiredAgreementRecovery } from './qna-thread-action';
+
+// 동의 전 회원의 액션 POST 는 미들웨어가 JSON 403/503 으로 거절해 Next 가 일반 오류로 던진다.
+// 오류 경계로 보내지 않고 동의 상태를 다시 읽어 아래의 code 처리로 넘긴다.
+const createQnaThread = withRequiredAgreementRecovery(createQnaThreadAction);
 
 function SubmitButton() {
   const { pending } = useFormStatus();
@@ -32,7 +37,7 @@ function SubmitButton() {
 }
 
 function NewQnaForm() {
-  const [state, formAction] = useActionState(createQnaThreadAction, { error: null as string | null });
+  const [state, formAction] = useActionState(createQnaThread, { error: null as string | null });
   const { tDynamic } = useTranslations();
   const t = (key: string) => tDynamic(key) || key;
   // 필수 약관 동의 전(PICNIC-3353): 서버 액션이 문의를 만들지 않고 code 를 돌려준다. 동의 화면으로 한 번 간다.
