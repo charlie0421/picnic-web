@@ -44,6 +44,7 @@
 
 - **면제(exempt)**: `required-agreement`, `terms`, `privacy`, `login`, `review-login`, `auth`, `open-in-browser`. 상태 RPC 를 부르지 않는다.
 - **회원(member)**: `mypage`, `ads`. 서버가 회원 정보를 읽어 응답에 싣는 화면이다. 해석할 수 없는 경로(풀 수 없는 인코딩, `.`·`..`, 인코딩된 `/`·`\`)도 회원으로 본다.
+  - 숏폼 광고 플레이어(`/ads/shortform/player`, `app/(bare)/ads/shortform/player/page.tsx`)는 서버에서 회원 정보를 읽지 않는 클라이언트 화면이다. 이 화면의 광고 발급·보상 요청은 화면을 열 때의 이 판정에 기댄다(8절).
 - **공개(public)**: 그 밖의 모든 화면. `/` 와 `/{lang}` 도 공개다.
 - **화면이 아닌 경로**: `/api`, `/_next/`, `/_vercel/`, `/__nextjs`, `/supabase-proxy`(언어 접두어 포함), 정적 자산. 미들웨어는 이 경로에 상태 RPC 를 부르지 않는다(`isPageGatePath`).
 
@@ -86,10 +87,15 @@
    - 서버 액션 결과: `isRequiredAgreementResult(result)` 이면 같은 방법으로 멈춘다. 액션 호출이 예외로 실패하면 `redirectIfAgreementRequired()` 를 부른다.
      - `'redirected'` 이면 멈춘다. `'unavailable'` 이면 호출부의 일시 오류 상태를 보여 준다. 면제 경로나 차트 호스트에서는 동의가 없어도 `'unavailable'` 이다(2절). `'not-required'` 이면 원래 오류를 그대로 처리한다.
    - 거절된 쓰기를 다시 보내거나 대기열에 넣지 않는다. 동의 뒤에는 회원이 직접 다시 실행한다.
+6. 브라우저가 Supabase 로 회원 본인 자료를 직접 읽거나 쓰는 코드를 새로 만들면 프로필 확인 기록으로 막는다(8절).
+   - 요청 직전에 `getConfirmedProfileUserId()` 가 그 회원인지 확인한다. 화면은 `useConfirmedProfileUserId` 로 기록을 구독한다.
+   - 요청마다 `watchProfileConfirmation(userId, onLost)` 로 기록을 감시한다. HTTP 요청은 `onLost` 에서 요청의 `AbortSignal` 을 중단한다. Realtime 구독은 `onLost` 에서 `removeChannel` 을 부른다.
+   - 쿼리에는 확인 기록과 같은 회원 id 를 직접 쓴다.
+   - 기록을 잃어 중단한 요청은 실패로 다루지 않는다.
 
 ## 6. 동의 화면과 본인 탈퇴
 
-동의 화면: `/{lang}/required-agreement` (`components/client/auth/required-agreement/*`). 서버에서 세션을 읽지 않는 정적 셸이고, 상태는 브라우저가 사용자 토큰으로 읽는다.
+동의 화면: `/{lang}/required-agreement` (`components/client/auth/required-agreement/*`). 서버에서 세션을 읽지 않는 정적 셸이고, 상태는 브라우저가 사용자 토큰으로 읽는다. 이 화면의 상태 조회, 제출, 본인 탈퇴 요청은 프로필 확인 기록(8절)을 보지 않는다. 기록은 동의한 회원에게만 생긴다.
 
 - 화면은 세션의 계정을 계정 줄(`required_agreement_account_label`)로 보여 준다. 계정 줄의 값은 `lib/required-agreement/browser-identity.ts` 의 `accountLabel` 이다.
   - 이메일이 비어 있지 않은 문자열이면 이메일을 쓴다.
@@ -149,20 +155,68 @@
 
 - 브라우저가 Supabase 를 직접 부르는 요청과 `/supabase-proxy` 요청은 웹이 판정하지 않는다. 이 차단은 공용 서버(Supabase) 단계의 몫이다.
 - 결제 정산 경로(`SETTLEMENT`)는 막지 않는다. 그래서 회원이 PayPal 에서 직접 만든 주문도 `/api/payment/paypal/capture-order` 로 정산될 수 있다.
-- 브라우저가 Supabase 로 회원 본인 자료를 직접 읽거나 쓰는 동작은 회원 프로필(`/api/user/profile` 200)이 로드됐을 때만 한다. FCM 토큰 등록, 프로필 언어 저장, 투표 상세 화면의 본인 투표 기록(`vote_pick`) 조회, 헤더의 읽지 않은 알림 수(`user_notifications`) 조회가 여기에 든다.
+- 브라우저가 Supabase 로 회원 본인 자료를 직접 읽거나 쓰는 요청은 프로필 확인 기록이 현재 사용자를 가리키는 동안에만 실제로 나간다. 예외는 아래의 Realtime 구독 한계다. 이 확인은 브라우저의 동작이다. 서버의 거절이 아니다. 여기에 드는 요청은 다음과 같다.
+  - FCM 토큰 등록(`register-push-token`, `components/layouts/FirebaseMessagingInitializer.tsx`)
+  - 프로필 언어 저장(`user_profiles.language`): 첫 방문의 기기 언어 저장(`components/providers/LanguageSyncProvider.tsx`)과 회원이 언어를 바꿀 때의 저장(`hooks/useLocaleRouter.ts`)
+  - 투표 상세 화면의 본인 투표 기록(`vote_pick`) 조회(`components/client/vote/detail/useVotePolling.ts`)
+  - 헤더의 읽지 않은 알림 수(`user_notifications`) 조회(`hooks/useUnreadNotificationCount.ts`)
+  - 알림 화면의 개인 알림 목록 조회와 읽음 처리(`user_notifications`, `app/[lang]/(mypage)/mypage/notifications/NotificationsClient.tsx`). 같은 목록의 방송 알림(`broadcast_notifications`) 조회는 회원 본인 자료가 아니어서 신호를 싣지 않는다. 개인 알림 조회가 중단되면 방송 알림도 읽지 않는다.
+  - 문의 목록·상세 화면의 문의 상태 변경 구독(Realtime `qna_threads`, `app/[lang]/(mypage)/mypage/qna/QnaClient.tsx`, `app/[lang]/(mypage)/mypage/qna/[thread_id]/QnaDetailClient.tsx`)
+- **프로필 확인 기록**(`lib/supabase/auth-store-profile-confirmation.ts`): 그 사용자에 대해 `/api/user/profile` 이 성공했다는 기록이다. 그 경로는 동의하지 않은 회원을 거절한다. 그래서 이 기록이 브라우저의 동의 증거다.
+  - 기록은 성공 응답(같은 사용자, 탈퇴하지 않은 계정)에서만 남는다. 그래서 개발 환경의 대체 프로필은 같은 id 라도 증거가 아니다.
+  - 로드가 실패하거나, 로그아웃하거나, 사용자나 프로필이 바뀌면 기록을 지운다. 프로필 재로드가 실패하면 저장소 상태는 그대로이고 기록만 지워진다.
+  - SDK 의 인증 이벤트도 기록을 지운다(`lib/supabase/auth-store.ts` 의 `syncProfileConfirmation`). 저장소는 Supabase 클라이언트를 만드는 두 경로에서 `onAuthStateChange` 리스너를 단다. 쿠키에 토큰이 있는 경로와, 토큰이 없고 로그인 화면도 아닌 경로다.
+    - 리스너는 다음 둘 중 하나이면 기록을 지운다. 이벤트가 `SIGNED_OUT` 이다. 기록이 있고 세션의 사용자가 기록의 사용자와 다르다.
+    - 세션이 없는 다른 이벤트에서는 기록을 지우지 않는다. SDK 는 첫 세션 읽기가 일시 오류로 실패하면 `INITIAL_SESSION` 을 세션 없이 알린다. 이때 로그인은 유지된다. 세션이 실제로 없어지면 SDK 가 `SIGNED_OUT` 을 따로 보낸다.
+    - 같은 사용자의 `SIGNED_IN`·`TOKEN_REFRESHED` 는 기록을 지우지 않는다.
+    - 리스너는 기록을 동기로 지운다. 사용자를 다시 읽지 않는다. 그래서 감시자(아래)가 진행 중인 요청을 그 자리에서 끊는다.
+    - 쿠키에 토큰이 있는 경로: 리스너는 기록만 맞춘다. 이 이벤트들에 다시 인증(`performInstantUserAuth`)하지 않고, 저장소 상태(세션·사용자·프로필)도 바꾸지 않는다. 탭으로 돌아올 때마다 오는 `SIGNED_IN` 에 다시 인증하지 않기 위해서다.
+    - 토큰이 없는 경로: 리스너는 첫 `await` 전에 기록을 맞춘다. 그 뒤에 기존 처리(`SIGNED_IN`·`TOKEN_REFRESHED` 때 다시 인증)를 한다.
+  - 화면은 기록을 구독할 수 있다(`subscribeProfileConfirmation`, `hooks/useConfirmedProfileUserId.ts` 의 `useConfirmedProfileUserId`). 구독자는 기록을 바꾸는 호출 안에서 동기로 불린다.
+- **요청을 시작하는 조건**: 각 요청은 시작할 때 다음 판정으로 회원을 확인한다.
+  - `hasLoadedMemberProfile`(`lib/required-agreement/handle-required-agreement.ts`)은 저장소의 프로필 id 와 확인 기록이 모두 그 사용자일 때만 `true` 다. 투표 상세 화면의 본인 투표 기록 조회와 회원이 언어를 바꿀 때의 저장이 이 판정을 쓴다.
+  - FCM 등록과 헤더의 알림 수 조회(`components/layouts/Header.tsx`)도 같은 두 조건을 쓴다. 두 곳은 기록을 구독하고, 기록이 바뀌면 다시 그린다.
+  - 첫 방문의 기기 언어 저장은 같은 두 조건을 `getConfirmedProfileUserId()` 로 직접 비교한다.
+  - 알림 화면과 문의 화면은 기록을 구독한다. 문의 화면은 기록이 있을 때만 상태 변경을 구독한다.
+  - 알림 화면은 기록이 가리키는 사용자를 회원으로 본다. 세션의 사용자는 묻지 않는다. 그 회원의 개인 알림만 읽고, 그 회원의 알림만 읽음 처리한다. 기록이 생기거나 바뀌면 목록을 다시 읽는다.
+  - 다시 그리기는 기록이 지워진 뒤에 온다. 그래서 요청 직전에도 `getConfirmedProfileUserId()` 를 직접 비교한다. 알림 수 조회는 요청마다 직전에 비교하고, 기록이 지워진 뒤에 도착한 답은 버린다.
+  - 본인 투표 기록 조회, 알림 수 조회, 개인 알림 목록 조회, 언어 저장은 확인 기록과 같은 회원 id 를 쿼리 조건에 직접 쓴다. 알림 읽음 처리는 그 회원의 알림일 때만 보낸다. FCM 등록은 세션의 사용자가 그 회원일 때 그 세션의 액세스 토큰을 직접 싣는다.
+- **요청이 실제로 나가는 시점**: 요청 직전의 확인만으로는 틈이 남는다.
+  - supabase-js 는 실제 `fetch` 전에 세션을 기다린다(`@supabase/supabase-js` 의 `src/lib/fetch.ts`, `getAccessToken`). 호출부가 `Authorization` 헤더를 줘도 같다. 이 사이에 기록이 지워져도 요청은 나간다.
+  - 그래서 위의 HTTP 요청은 모두 `AbortSignal` 을 싣는다. PostgREST 요청은 `.abortSignal(signal)` 로, `register-push-token` 은 `functions.invoke` 의 `signal` 로 싣는다.
+  - 각 요청은 `watchProfileConfirmation(userId, onLost)` 로 기록을 감시한다. 기록이 그 사용자가 아니게 되면 `onLost` 가 기록을 바꾸는 호출 안에서 동기로 한 번 불린다. `onLost` 는 요청의 신호를 중단한다. 감시자는 구독자보다 먼저 불린다.
+  - 감시를 시작할 때 기록이 이미 그 사용자가 아니면 `onLost` 를 바로 부른다. 이때 호출부는 요청을 보내지 않는다.
+  - 이미 중단된 신호로 부른 `fetch` 는 요청을 보내지 않고 실패한다. 그래서 세션을 기다리는 사이에 기록이 지워져도 요청은 나가지 않는다.
+  - 실제 전송이 시작된 뒤에 기록을 잃으면 중단은 응답을 버릴 뿐이다. 이미 보낸 요청은 서버에 닿을 수 있다.
+  - 기록을 잃어 중단한 요청은 실패로 다루지 않는다. 오류 로그를 남기지 않고, 받은 답도 쓰지 않는다. 투표 상세 화면은 그 폴링을 실패로 세지 않는다. 공개 집계는 그 전에 이미 반영했다.
+  - 문의 상태 변경 구독은 신호 대신 채널을 지운다. 기록을 잃으면 다시 그리기를 기다리지 않고 곧바로 `removeChannel` 을 부른다. 감시를 시작할 때 이미 잃었으면 구독하지 않는다.
+  - Realtime 구독에는 두 가지 한계가 있다.
+    - 소켓이 연결되는 동안에는 채널 참여(join)가 SDK 의 전송 버퍼에 남는다. 이때 기록을 잃으면 `removeChannel` 의 나가기(leave)도 같은 버퍼에 들어간다. 소켓이 열리면 버퍼의 참여가 기록을 잃은 뒤에 나가고, 곧바로 나가기가 뒤따른다(`@supabase/phoenix` 의 `Socket.push`, `Channel.leave`).
+    - 액세스 토큰이 바뀌면 SDK 는 자기 인증 리스너에서 새 토큰을 참여한 채널에 보낸다(`@supabase/supabase-js` 의 `_handleTokenChanged`, `@supabase/realtime-js` 의 `setAuth`). 이 리스너는 클라이언트를 만들 때 등록되어 저장소의 리스너보다 먼저 불린다. 그래서 다른 계정으로 바뀌면 그 계정의 토큰이 채널에 먼저 간다. 그 뒤에 저장소의 리스너가 기록을 지우고, 감시자가 채널을 떠난다.
+    - 두 구독은 행 필터를 건다. 문의 목록은 확인한 회원의 id(`user_id=eq.<회원 id>`)로, 문의 상세는 그 문의의 id 로 건다. 그래서 위의 두 경우에도 바뀐 계정의 행은 구독 대상이 아니다.
+  - 그래서 동의한 회원도 프로필 재로드가 실패하면, 뒤의 프로필 로드가 성공할 때까지 위의 요청을 보내지 않는다.
+- **FCM 등록**:
   - 프로필 로드가 한 번 실패하면 FCM 등록은 프로필이 다시 로드될 때까지 기다린다. 같은 페이지에서 뒤의 프로필 로드가 성공하면 그때 등록을 다시 시작한다. 그런 로드가 없으면 다음 페이지 로드에서 시작한다.
+  - FCM 초기화는 시작할 때, 알림 권한 요청 직전, `getToken` 직전과 직후, `register-push-token` 호출 직전에 기록을 다시 본다.
   - FCM 등록 요청은 확인한 세션의 액세스 토큰을 `Authorization` 헤더에 고정한다. 확인 뒤에 다른 탭에서 계정이 바뀌어도 바뀐 계정으로 등록하지 않는다.
+  - 회원이 바뀌거나 로그아웃해 초기화를 정리할 때도 신호를 중단한다.
+  - Firebase SDK 의 `getToken` 은 시작한 뒤에는 취소할 수 없다. 그래서 `getToken` 호출 직전의 확인이 한계다. `getToken` 이 도는 동안 기록을 잃어도 그 호출은 멈추지 않는다. 그 뒤의 Picnic 등록(`register-push-token`)은 `getToken` 직후의 확인과 중단 신호가 막는다.
+- **숏폼 광고 플레이어**(`app/(bare)/ads/shortform/player/page.tsx`): 이 화면은 프로필을 로드하지 않는다. 그래서 확인 기록이 없다. 이 화면은 화면을 열 때의 미들웨어 판정(`ads` 는 회원 경로, 4절)과 발급 사용자 고정에 기댄다.
+  - 화면을 열면 광고 발급 요청(`ad-shortform-issue`)을 보낸다. 화면은 이 요청에 쓴 세션의 사용자를 발급 사용자로 기억한다.
+  - 시청 완료 보상(`callback-ad-shortform-view`), 복귀 보상(`callback-ad-shortform-more`), 더보기의 주문 연결 클릭(`issue_kpop_campaign_click` RPC)은 세션의 사용자가 발급 사용자와 같을 때만 보낸다. 세션이 없거나 사용자가 다르면 보내지 않는다.
+  - 화면은 세션을 읽고 비교한 뒤 `await` 없이 바로 보낸다. 세 요청은 supabase-js 를 거치지 않는 `fetch` 라서 그 안에서 세션을 다시 기다리지 않는다.
+  - 한계: 발급 요청에는 이 비교가 없다. 발급 요청은 화면을 연 순간의 세션으로 나간다. 그 세션이 미들웨어가 판정한 세션과 달라도 화면은 확인하지 않는다.
+  - 서버(picnic-supabase)는 세 요청을 이미 호출자 토큰의 사용자에 묶는다. 다른 사용자의 노출로 청구하면 거절한다.
+    - `ad-shortform-issue` 는 토큰의 사용자가 없으면 401 로 답한다. 노출의 `ad_impressions.user_id` 와 서명한 토큰의 `user_id` 를 그 사용자로 남긴다.
+    - `callback-ad-shortform-view`·`callback-ad-shortform-more` 는 토큰의 사용자가 없으면 401 로 답한다. 서명한 토큰의 `user_id` 가 호출자와 다르면 403 `SHORTFORM_USER_MISMATCH` 로 답한다. 정산과 조회는 호출자의 id 로 한다.
+    - `issue_kpop_campaign_click` 은 `authenticated` 만 실행할 수 있다(마이그레이션 `20261126100004_kpop_fandom_measurement.sql`). `auth.uid()` 가 없으면 권한 오류다. 노출의 `user_id` 가 `auth.uid()` 가 아니면 `null` 을 돌려주고 클릭 토큰을 만들지 않는다.
+    - 그래서 화면의 발급 사용자 고정은 서버가 403 이나 `null` 로 거절할 요청을 보내지 않게 하는 보강이다. 이 고정은 동의를 판정하지 않는다.
+- **그 밖의 동작**:
   - 투표 상세 화면은 프로필이 로드된 뒤의 폴링부터 본인 투표 기록을 읽는다. 그 전에는 공개 집계만 갱신한다.
-  - 개발 환경(`NODE_ENV=development`)의 대체 프로필은 `/api/user/profile` 이 동의 판정으로 거절했을 때(`REQUIRED_AGREEMENT_UNAVAILABLE`, `UNAUTHORIZED`) 만들지 않는다(`lib/supabase/auth-store-profile.ts`). 그 밖의 실패(코드 없는 401, 500, 네트워크 오류 등)에서는 대체 프로필을 만든다. 운영 환경에서는 대체 프로필을 만들지 않는다.
-  - 프로필이 로드됐다는 판정에는 두 조건이 모두 필요하다. 저장소의 프로필 id 가 사용자와 같아야 한다. 그리고 그 사용자에 대해 `/api/user/profile` 이 성공했다는 확인 기록이 있어야 한다(`lib/supabase/auth-store-profile-confirmation.ts`). 기록은 성공 응답(같은 사용자, 탈퇴하지 않은 계정)에서만 남는다. 로드가 실패하거나, 로그아웃하거나, 사용자나 프로필이 바뀌면 기록을 지운다. 그래서 개발 환경의 대체 프로필은 같은 id 라도 증거가 아니다. 이 판정을 쓰는 곳은 다음 다섯이다.
-    - `hasLoadedMemberProfile`(`lib/required-agreement/handle-required-agreement.ts`)을 쓰는 곳: 투표 상세 화면의 본인 투표 기록 조회(`components/client/vote/detail/useVotePolling.ts`), 회원이 언어를 바꿀 때의 저장(`hooks/useLocaleRouter.ts`).
-    - 확인 기록을 구독하는 곳(`hooks/useConfirmedProfileUserId.ts` 의 `useConfirmedProfileUserId`): FCM 등록(`components/layouts/FirebaseMessagingInitializer.tsx`), 헤더의 읽지 않은 알림 수 조회(`components/layouts/Header.tsx`). 프로필 재로드가 실패하면 저장소 상태는 그대로이고 기록만 지워진다. 이때도 두 곳은 기록의 변화를 받아 다시 그린다.
-      - 다시 그리기는 기록이 지워진 뒤에 온다. 그래서 요청 시점에도 `getConfirmedProfileUserId()` 를 직접 비교한다. 알림 수 조회(`hooks/useUnreadNotificationCount.ts`)는 요청마다 직전에 비교한다. 기록이 지워진 뒤에 도착한 답은 버린다. FCM 등록은 시작할 때, 알림 권한 요청 직전, `register-push-token` 호출 직전에 비교한다.
-      - 그래서 동의한 회원도 프로필 재로드가 실패하면, 뒤의 프로필 로드가 성공할 때까지 FCM 등록과 알림 수 조회를 하지 않는다.
-    - `getConfirmedProfileUserId()` 를 직접 비교하는 곳: 첫 방문의 기기 언어 저장(`components/providers/LanguageSyncProvider.tsx`).
+  - 개발 환경(`NODE_ENV=development`)의 대체 프로필은 `/api/user/profile` 이 403·404 로 답했을 때와 동의 판정으로 거절했을 때(`REQUIRED_AGREEMENT_UNAVAILABLE`, `UNAUTHORIZED`) 만들지 않는다(`lib/supabase/auth-store-profile.ts`). 그 밖의 실패(코드 없는 401, 500, 네트워크 오류 등)에서는 대체 프로필을 만든다. 운영 환경에서는 대체 프로필을 만들지 않는다.
   - 프로필 응답을 기다리는 사이 저장소의 사용자가 이 로드의 사용자가 아니게 되면(다른 사용자로 바뀌었거나 로그아웃했으면) 그 응답을 버린다. 확인 기록을 남기지 않고, 프로필을 저장하지 않는다. 탈퇴 계정 처리(로그아웃, `?error=withdrawn` 로그인 화면 이동)도 하지 않는다. 개발 환경의 대체 프로필도 만들지 않는다. 로드 결과는 `null` 이다(`lib/supabase/auth-store-profile.ts`).
   - 헤더의 읽지 않은 알림 수 조회(`hooks/useUnreadNotificationCount.ts`)는 브라우저가 Supabase 의 `user_notifications` 를 직접 읽고, 탭이 보이는 동안 30초마다 반복한다. 헤더는 관리자 프로필(`is_admin` 또는 `is_super_admin`)이고 위의 두 조건(같은 id, 확인 기록)을 모두 갖췄을 때만 이 조회를 시작한다. 개발 환경의 대체 프로필은 `is_admin: true` 이지만 확인 기록이 없어서 이 조회를 시작하지 않는다.
-  - 기기 언어 저장은 `locale` 쿠키가 없는 첫 방문에만 시도한다. 그때 프로필이 없으면 저장을 건너뛰고, 쿠키가 이미 생겨 다시 시도하지 않는다. 회원이 언어를 바꿀 때의 저장은 그 시점에 프로필이 로드돼 있을 때만 한다.
+  - 기기 언어 저장은 `locale` 쿠키가 없는 첫 방문에만 시도한다. 저장소에 그 사용자의 프로필이 아직 없으면 저장소의 프로필 로드를 기다린다(진행 중인 로드를 다시 쓴다). 그 뒤에도 프로필과 확인 기록이 그 사용자가 아니면 저장을 건너뛴다. 쿠키는 이미 생겨서 다시 시도하지 않는다. 회원이 언어를 바꿀 때의 저장은 그 시점에 프로필이 로드돼 있을 때만 한다.
 - 본인 탈퇴 뒤의 로컬 세션 정리(`clearSessionIfCurrent`, 6절)는 쿠키 읽기, 비교, 삭제를 한 번의 동기 처리로 한다. 그러나 브라우저는 쿠키 읽기와 쓰기를 다른 탭의 HTTP 응답이 싣는 `Set-Cookie` 에 대해 원자적으로 만들 수 없다.
   - 다른 탭의 로그인이 그 읽기와 쓰기 사이에 끝나면, 이 브라우저에 저장된 그 계정의 쿠키가 지워진다. 그 계정은 다시 로그인해야 한다. 서버 세션은 폐기되지 않는다. 자료가 보이거나 바뀌지도 않는다.
   - 삭제를 남기는 이유: 지우지 않으면 탈퇴한 계정의 쿠키가 남는다. 인증 저장소는 시작할 때 네트워크 확인 없이 쿠키의 토큰을 믿는다(`lib/supabase/auth-store-auth.ts`). 로그인 화면은 로그인한 방문자를 다른 화면으로 보낸다(`components/client/auth/login/LoginScreen.tsx`). 그래서 액세스 토큰이 만료될 때까지 브라우저는 탈퇴한 계정을 로그인 상태로 보여 준다.
