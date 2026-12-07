@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { QnaThreadWithRelations } from '@/app/[lang]/(mypage)/mypage/qna/[thread_id]/qna-utils';
@@ -41,6 +41,7 @@ vi.mock(
 );
 
 import QnaDetailClient from '@/app/[lang]/(mypage)/mypage/qna/[thread_id]/QnaDetailClient';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 const THREAD: QnaThreadWithRelations = {
   category_code: null,
@@ -52,6 +53,8 @@ const THREAD: QnaThreadWithRelations = {
   user_id: 'user-1',
   qna_messages: [],
 };
+
+let client: { channel: ReturnType<typeof vi.fn>; removeChannel: ReturnType<typeof vi.fn> };
 
 describe('QnaDetailClient attachment form', () => {
   beforeEach(() => {
@@ -66,10 +69,11 @@ describe('QnaDetailClient attachment form', () => {
     };
     channel.on.mockReturnValue(channel);
     channel.subscribe.mockReturnValue(channel);
-    mocks.createBrowserSupabaseClient.mockReturnValue({
+    client = {
       channel: vi.fn(() => channel),
       removeChannel: vi.fn(),
-    });
+    };
+    mocks.createBrowserSupabaseClient.mockReturnValue(client);
     mocks.useQnaForm.mockReturnValue({
       attachments: [],
       previewUrls: [],
@@ -92,6 +96,33 @@ describe('QnaDetailClient attachment form', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    clearProfileConfirmation();
+  });
+
+  // PICNIC-3353 D12: 본인 문의의 상태 변경은 확인 기록이 가리키는 회원일 때만 구독한다.
+  it('확인 기록이 없으면 문의 상태를 구독하지 않는다', () => {
+    render(<QnaDetailClient thread={THREAD} />);
+    expect(client.channel).not.toHaveBeenCalled();
+  });
+
+  it('기록이 있으면 구독하고, 기록이 지워지면 지우는 호출 안에서 구독을 끝낸다', () => {
+    markProfileConfirmed('user-1');
+    const view = render(<QnaDetailClient thread={THREAD} />);
+    expect(client.channel).toHaveBeenCalledTimes(1);
+    act(() => {
+      clearProfileConfirmation('user-1');
+      // 다시 그리기를 기다리지 않고 이미 끝냈다.
+      expect(client.removeChannel).toHaveBeenCalledTimes(1);
+    });
+    view.unmount();
+    expect(client.removeChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('언마운트하면 구독을 한 번 끝낸다', () => {
+    markProfileConfirmed('user-1');
+    const view = render(<QnaDetailClient thread={THREAD} />);
+    view.unmount();
+    expect(client.removeChannel).toHaveBeenCalledTimes(1);
   });
 
   it('shows the submission error and limits selection to server-supported MIME types', () => {

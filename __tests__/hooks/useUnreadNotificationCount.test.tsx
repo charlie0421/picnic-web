@@ -268,6 +268,67 @@ describe('useUnreadNotificationCount', () => {
     expect(result.current).toBe(0);
   });
 
+  // SDK 는 실제 전송 전에 세션을 await 한다. 이 mock 은 그 틈을 둔 뒤 신호가 중단되지 않았을 때만 "보낸다".
+  // 중단되면 서비스처럼 0 을 돌려준다(notification-service 의 getUnreadCount).
+  describe('the send gap of the SDK (session await before fetch)', () => {
+    const sent: string[] = [];
+    let openGap: () => void = () => {};
+    const sdkLikeCount = async (userId: string, signal?: AbortSignal) => {
+      await new Promise<void>((resolve) => { openGap = resolve; });
+      if (signal?.aborted) return 0;
+      sent.push(userId);
+      return 8;
+    };
+
+    beforeEach(() => {
+      sent.length = 0;
+      openGap = () => {};
+    });
+
+    it('sends nothing and logs nothing when the confirmation is cleared in the gap', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      mocks.count.mockImplementation(sdkLikeCount);
+      const { result } = await open();
+      expect(mocks.count).toHaveBeenCalledTimes(1);
+
+      clearProfileConfirmation();
+      await act(async () => { openGap(); });
+      await pass(0);
+
+      expect(sent).toEqual([]);
+      expect(result.current).toBe(0);
+      expect(error).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('aborts the request in flight at once when the confirmation is cleared', async () => {
+      mocks.count.mockImplementation(() => new Promise<number>(() => {}));
+      await open();
+      const signal = mocks.count.mock.calls[0][1] as AbortSignal;
+      clearProfileConfirmation();
+      expect(signal.aborted).toBe(true);
+    });
+
+    it('a confirmation that comes back for the same user does not store the answer of the aborted request', async () => {
+      mocks.count.mockImplementation(sdkLikeCount);
+      const { result } = await open();
+      clearProfileConfirmation();
+      markProfileConfirmed('user-1');
+      await act(async () => { openGap(); });
+      expect(sent).toEqual([]);
+      expect(result.current).toBe(0);
+    });
+
+    it('sends once on the normal path', async () => {
+      mocks.count.mockImplementation(sdkLikeCount);
+      const { result } = await open();
+      await act(async () => { openGap(); });
+      expect(sent).toEqual(['user-1']);
+      expect(result.current).toBe(8);
+    });
+  });
+
   it('keeps counting every 30 seconds while the confirmation names the user', async () => {
     const { result } = await open();
     mocks.count.mockResolvedValue(6);

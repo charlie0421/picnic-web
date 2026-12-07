@@ -4,7 +4,17 @@ import { act, render } from '@testing-library/react';
 const setCurrentLang = vi.fn();
 const setLanguageReady = vi.fn();
 const getUser = vi.fn<() => Promise<{ data: { user: { id: string } | null } }>>(async () => ({ data: { user: null } }));
-const updateProfile = vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) }));
+// postgrest-js 처럼 eq 뒤에 abortSignal 을 붙일 수 있고, 어느 단계에서든 await 할 수 있다.
+type UpdateResult = { error: unknown };
+const resolvedUpdate = () => {
+  const builder = {
+    abortSignal: vi.fn((_signal: AbortSignal) => builder),
+    then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
+      Promise.resolve<UpdateResult>({ error: null }).then(done, fail),
+  };
+  return { eq: vi.fn((_column: string, _value: string) => builder) };
+};
+const updateProfile = vi.fn((_values: Record<string, string>) => resolvedUpdate());
 const fromTable = vi.fn(() => ({ update: updateProfile }));
 let globalLoading = false;
 let translationLoading = false;
@@ -237,6 +247,63 @@ describe('first-visit preference persistence and idle cleanup', () => {
     expect(setLanguageReady).toHaveBeenLastCalledWith(true); setLanguageReady.mockClear();
     currentLanguage='ja'; view.rerender(<LanguageSyncProvider initialLanguage="en">second</LanguageSyncProvider>);
     expect(setLanguageReady.mock.calls.map(args=>args[0])).toEqual([false,true]); view.unmount();
+  });
+  // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 이 mock 은 그 틈을 둔 뒤
+  // abortSignal 로 받은 신호가 중단되지 않았을 때만 "보낸다". 중단되면 postgrest-js 처럼 error 로 돌려준다.
+  describe('the send gap of the SDK (session await before fetch)', () => {
+    const sent: Record<string, string>[] = [];
+    let openGap: () => void = () => {};
+    let reachedGap = false;
+
+    beforeEach(() => {
+      sent.length = 0;
+      reachedGap = false;
+      vi.spyOn(window.navigator,'language','get').mockReturnValue('ko-KR');
+      getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}}});
+      markProfileConfirmed('synthetic-user');
+      updateProfile.mockImplementationOnce((values: Record<string, string>) => {
+        let signal: AbortSignal | undefined;
+        const builder = {
+          abortSignal: vi.fn((next: AbortSignal) => { signal = next; return builder; }),
+          then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
+            (async (): Promise<UpdateResult> => {
+              reachedGap = true;
+              await new Promise<void>((resolve) => { openGap = resolve; });
+              if (signal?.aborted) return { error: { message: 'AbortError: aborted', code: '' } };
+              sent.push(values);
+              return { error: null };
+            })().then(done, fail),
+        };
+        return { eq: vi.fn(() => builder) };
+      });
+    });
+
+    it('sends nothing and warns nothing when the confirmation is cleared in the gap; the cookie and the settled flag stay', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const view=render(<LanguageSyncProvider initialLanguage="en">child</LanguageSyncProvider>);
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(reachedGap).toBe(true);
+      expect(setLanguageReady).not.toHaveBeenCalledWith(true);
+
+      clearProfileConfirmation('synthetic-user');
+      await act(async () => { openGap(); await vi.advanceTimersByTimeAsync(0); });
+
+      expect(sent).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(document.cookie).toContain('locale=ko');
+      expect(setCurrentLang).toHaveBeenCalledWith('ko');
+      expect(setLanguageReady).toHaveBeenLastCalledWith(true);
+      view.unmount();
+    });
+
+    it('sends once on the normal path', async () => {
+      const view=render(<LanguageSyncProvider initialLanguage="en">child</LanguageSyncProvider>);
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      await act(async () => { openGap(); await vi.advanceTimersByTimeAsync(0); });
+      expect(sent).toEqual([{language:'ko'}]);
+      expect(setLanguageReady).toHaveBeenLastCalledWith(true);
+      view.unmount();
+    });
   });
   it('ignores cancelled work when requestIdleCallback exists without cancelIdleCallback', async () => {
     const callbacks: Array<() => void>=[];

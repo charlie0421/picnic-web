@@ -10,6 +10,9 @@ import { useTranslations } from '@/hooks/useTranslations';
 import { useLanguage } from '@/hooks/useLanguage';
 import { useWithdrawalGuard } from '@/hooks/useWithdrawalGuard';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
+import { watchProfileConfirmation } from '@/lib/supabase/auth-store-profile-confirmation';
 
 interface QnaClientProps {
   initialQnaThreads: QnaThread[] | null;
@@ -33,36 +36,54 @@ export default function QnaClient({
   const [categories, setCategories] = useState<any[]>([]);
   const ensureActiveMembership = useWithdrawalGuard();
 
+  // 본인 문의의 상태 변경은 프로필 확인 기록이 가리키는 회원일 때만 구독한다(PICNIC-3353, D12).
+  const confirmedUserId = useConfirmedProfileUserId();
   useEffect(() => {
-    if (!qnaThreads?.length) return;
+    if (!qnaThreads?.length || !confirmedUserId) return;
     const supabase = createBrowserSupabaseClient();
-    const channel = supabase
-      .channel('qna_thread_list')
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'qna_threads',
-        },
-        (payload) => {
-          const updatedId = payload.new?.id;
-          const newStatus = payload.new?.status;
-          if (updatedId && newStatus) {
-            setQnaThreads((prev) =>
-              prev?.map((t) =>
-                t.id === updatedId ? { ...t, status: newStatus } : t
-              ) ?? null
-            );
+    let channel: RealtimeChannel | null = null;
+    const leave = () => {
+      if (channel) supabase.removeChannel(channel);
+      channel = null;
+    };
+    // 기록을 잃으면 다시 그리기를 기다리지 않고 곧바로 구독을 끝낸다. 이미 잃었으면 구독하지 않는다.
+    let lost = false;
+    const stopWatch = watchProfileConfirmation(confirmedUserId, () => {
+      lost = true;
+      leave();
+    });
+    if (!lost) {
+      channel = supabase
+        .channel('qna_thread_list')
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'qna_threads',
+            // 확인한 회원의 행만 받는다. 다른 탭이 계정을 바꿔 채널의 토큰이 먼저 바뀌어도 그 계정의 행은 대상이 아니다.
+            filter: `user_id=eq.${confirmedUserId}`,
+          },
+          (payload) => {
+            const updatedId = payload.new?.id;
+            const newStatus = payload.new?.status;
+            if (updatedId && newStatus) {
+              setQnaThreads((prev) =>
+                prev?.map((t) =>
+                  t.id === updatedId ? { ...t, status: newStatus } : t
+                ) ?? null
+              );
+            }
           }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+    }
 
     return () => {
-      supabase.removeChannel(channel);
+      stopWatch();
+      leave();
     };
-  }, [qnaThreads?.length]);
+  }, [qnaThreads?.length, confirmedUserId]);
 
   const handleCreateNew = async () => {
     if (await ensureActiveMembership()) {

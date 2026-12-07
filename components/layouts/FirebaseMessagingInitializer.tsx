@@ -2,7 +2,10 @@
 
 import { useEffect } from 'react';
 import { useAuth } from '@/lib/supabase/auth-provider';
-import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
+import {
+  getConfirmedProfileUserId,
+  watchProfileConfirmation,
+} from '@/lib/supabase/auth-store-profile-confirmation';
 import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
 
 function runWhenIdle(callback: () => void) {
@@ -44,6 +47,9 @@ export default function FirebaseMessagingInitializer() {
     let unsubscribeMessage: (() => void) | null = null;
     // 다시 그리기는 기록이 지워진 뒤에 온다. 권한 요청·등록 직전에 기록을 직접 다시 본다.
     const stillConfirmed = () => getConfirmedProfileUserId() === memberId;
+    // SDK 는 실제 전송 전에 세션을 await 한다. 그 틈에 기록이 지워지거나 정리되면 신호로 전송을 막는다.
+    const controller = new AbortController();
+    const stopWatch = watchProfileConfirmation(memberId, () => controller.abort());
 
     const start = async () => {
       try {
@@ -78,14 +84,15 @@ export default function FirebaseMessagingInitializer() {
 
         if (cancelled || !stillConfirmed()) return;
         const permission = await Notification.requestPermission();
-        if (permission !== 'granted') return;
+        // 권한 창은 오래 열려 있을 수 있다. Firebase SDK 는 getToken 을 취소할 수 없어 호출 직전 확인이 한계다.
+        if (permission !== 'granted' || cancelled || controller.signal.aborted || !stillConfirmed()) return;
 
         const token = await getToken(getMessaging(app), {
           serviceWorkerRegistration: registration,
           vapidKey: process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY,
         });
 
-        if (!token || cancelled) return;
+        if (!token || cancelled || controller.signal.aborted || !stillConfirmed()) return;
 
         const { createBrowserSupabaseClient } = await import('@/lib/supabase/client');
         const supabase = createBrowserSupabaseClient();
@@ -101,13 +108,15 @@ export default function FirebaseMessagingInitializer() {
             await supabase.functions.invoke('register-push-token', {
               body: { platform: 'web', token },
               headers: { Authorization: `Bearer ${accessToken}` },
+              signal: controller.signal,
             });
           }
         } catch (error) {
-          console.warn('[FCM] token register failed', error);
+          // 기록을 잃거나 정리돼 중단된 등록은 실패가 아니다.
+          if (!controller.signal.aborted) console.warn('[FCM] token register failed', error);
         }
 
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         unsubscribeMessage = onMessage(getMessaging(app), (payload) => {
           console.log('[FCM] foreground message', payload);
         });
@@ -119,6 +128,8 @@ export default function FirebaseMessagingInitializer() {
     runWhenIdle(start);
     return () => {
       cancelled = true;
+      controller.abort();
+      stopWatch();
       unsubscribeMessage?.();
     };
   }, [shouldInitializeMessaging, memberId]);

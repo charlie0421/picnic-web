@@ -10,6 +10,9 @@ import { useQnaForm } from './useQnaForm';
 import QnaMessageList from './QnaMessageList';
 import QnaMediaModal from './QnaMediaModal';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
+import { watchProfileConfirmation } from '@/lib/supabase/auth-store-profile-confirmation';
 
 export default function QnaDetailClient({ thread: initialThread }: QnaDetailClientProps) {
   const [thread, setThread] = useState(initialThread);
@@ -23,31 +26,48 @@ export default function QnaDetailClient({ thread: initialThread }: QnaDetailClie
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [selectedVideo, setSelectedVideo] = useState<string | null>(null);
 
+  // 본인 문의의 상태 변경은 프로필 확인 기록이 가리키는 회원일 때만 구독한다(PICNIC-3353, D12).
+  const confirmedUserId = useConfirmedProfileUserId();
   useEffect(() => {
+    if (!confirmedUserId) return;
     const supabase = createBrowserSupabaseClient();
-    const channel = supabase
-      .channel(`qna_thread_status_${thread.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'qna_threads',
-          filter: `id=eq.${thread.id}`,
-        },
-        (payload) => {
-          const newStatus = payload.new?.status;
-          if (newStatus) {
-            setThread((prev) => ({ ...prev, status: newStatus }));
+    let channel: RealtimeChannel | null = null;
+    const leave = () => {
+      if (channel) supabase.removeChannel(channel);
+      channel = null;
+    };
+    // 기록을 잃으면 다시 그리기를 기다리지 않고 곧바로 구독을 끝낸다. 이미 잃었으면 구독하지 않는다.
+    let lost = false;
+    const stopWatch = watchProfileConfirmation(confirmedUserId, () => {
+      lost = true;
+      leave();
+    });
+    if (!lost) {
+      channel = supabase
+        .channel(`qna_thread_status_${thread.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'qna_threads',
+            filter: `id=eq.${thread.id}`,
+          },
+          (payload) => {
+            const newStatus = payload.new?.status;
+            if (newStatus) {
+              setThread((prev) => ({ ...prev, status: newStatus }));
+            }
           }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+    }
 
     return () => {
-      supabase.removeChannel(channel);
+      stopWatch();
+      leave();
     };
-  }, [thread.id]);
+  }, [thread.id, confirmedUserId]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 

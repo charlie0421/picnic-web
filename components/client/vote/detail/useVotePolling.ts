@@ -3,6 +3,7 @@ import { VoteItem } from '@/types/interfaces';
 import { useLanguageStore } from '@/stores/languageStore';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
+import { watchProfileConfirmation } from '@/lib/supabase/auth-store-profile-confirmation';
 import {
   NotificationState,
   POLLING_LOG_THROTTLE_MS,
@@ -203,6 +204,9 @@ export function useVotePolling({
     // 실시간 모드 제거됨: 항상 폴링 수행
     const startTime = performance.now();
     requestStartTimeRef.current = startTime;
+    // 확인 기록을 잃어 본인 투표 기록 읽기를 멈췄는지. 실패가 아니라 건너뛴 것이다.
+    let memberRecordLost = false;
+    let stopMemberWatch = () => {};
     try {
       const shouldLog = !lastPollingUpdateRef.current ||
         (Date.now() - lastPollingUpdateRef.current.getTime()) > POLLING_LOG_THROTTLE_MS;
@@ -256,6 +260,13 @@ export function useVotePolling({
       // 프로필이 나중에 로드되면 다음 폴링이 읽는다.
       if (currentUser && await hasLoadedMemberProfile(currentUser.id)) {
         if (!isMountedRef.current) return 'aborted';
+        // SDK 는 실제 전송 전에 세션을 await 한다. 판정 뒤나 그 틈에 기록이 지워지면 곧바로 중단한다.
+        // 공개 데이터는 이미 반영했으므로 이 시점의 중단은 읽기만 멈춘다.
+        stopMemberWatch = watchProfileConfirmation(currentUser.id, () => {
+          memberRecordLost = true;
+          controller.abort();
+        });
+        if (memberRecordLost) return 'success';
         const { data: userVoteData, error: userVoteError } = await supabase
           .from('vote_pick')
           .select('vote_item_id, amount, created_at')
@@ -264,7 +275,9 @@ export function useVotePolling({
           .order('created_at', { ascending: false })
           .abortSignal(controller.signal)
           .returns<VotePickRow[]>();
+        stopMemberWatch();
         if (!isMountedRef.current) return 'aborted';
+        if (memberRecordLost) return 'success';
         if (userVoteError) {
           console.error('[Polling] User vote fetch error:', userVoteError);
           updateConnectionQuality(false);
@@ -274,6 +287,7 @@ export function useVotePolling({
       }
       return 'success';
     } catch (error) {
+      if (memberRecordLost) return 'success';
       const isAbortError = (error as { name?: string } | null)?.name === 'AbortError';
       // visibility 전환·언마운트·새 요청에 의한 취소는 정상 cleanup 흐름이다.
       if (isAbortError && !didTimeout) return 'aborted';
@@ -287,6 +301,7 @@ export function useVotePolling({
       markPollingFailure(responseTime);
       return 'failed';
     } finally {
+      stopMemberWatch();
       clearTimeout(timeout);
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;

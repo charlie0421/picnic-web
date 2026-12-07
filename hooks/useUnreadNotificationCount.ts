@@ -2,7 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { NotificationInboxService } from '@/lib/data-fetching/client/notification-service';
-import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
+import {
+  getConfirmedProfileUserId,
+  watchProfileConfirmation,
+} from '@/lib/supabase/auth-store-profile-confirmation';
 
 const INTERVAL_MS = 30_000;
 // 탭이 돌아오면 visibilitychange 와 focus 가 함께 온다. 이 안에 온 focus 는 같은 일로 본다.
@@ -38,11 +41,23 @@ export function useUnreadNotificationCount(userId: string | null): number {
       if (getConfirmedProfileUserId() !== userId) return;
       const mine = { at: Date.now(), outdated: false, request: new AbortController() };
       pending = mine;
+      // SDK 는 실제 전송 전에 세션을 await 한다. 그 틈에 기록이 지워지면 곧바로 중단하고 이 차례를 건너뛴다.
+      let lost = false;
+      const stopWatch = watchProfileConfirmation(userId, () => {
+        lost = true;
+        mine.request.abort();
+        if (pending === mine) pending = null;
+      });
+      // 다른 이유(숨김·다음 차례·정리)로 중단돼도 감시를 멈춘다.
+      mine.request.signal.addEventListener('abort', stopWatch);
       let count: number | null = null;
       try {
         count = await NotificationInboxService.getUnreadCount(userId, mine.request.signal);
       } catch (error) {
-        console.error('읽지 않은 알림 개수 조회 실패:', error);
+        if (!lost) console.error('읽지 않은 알림 개수 조회 실패:', error);
+      } finally {
+        stopWatch();
+        mine.request.signal.removeEventListener('abort', stopWatch);
       }
       // 그사이 탭이 숨었거나, 다른 사람으로 바뀌었거나, 다음 차례가 대신했다
       if (pending !== mine) return;

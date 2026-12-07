@@ -23,12 +23,16 @@ vi.mock('@/lib/supabase/auth-store-auth', () => ({
 }));
 
 import { AuthStore } from '@/lib/supabase/auth-store';
+import { detectStoredAuthToken } from '@/lib/supabase/auth-token-utils';
+import { performInstantUserAuthImpl } from '@/lib/supabase/auth-store-auth';
+import { setLastLoginInfo } from '@/utils/storage';
 import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
 import {
   clearProfileConfirmation,
   getConfirmedProfileUserId,
   markProfileConfirmed,
   subscribeProfileConfirmation as subscribe,
+  watchProfileConfirmation,
 } from '@/lib/supabase/auth-store-profile-confirmation';
 
 describe('프로필 확인 기록 — 구독', () => {
@@ -93,6 +97,105 @@ describe('프로필 확인 기록 — 구독', () => {
   });
 });
 
+describe('프로필 확인 기록 — watchProfileConfirmation', () => {
+  const stops: (() => void)[] = [];
+  const watch = (userId: string, onLost: () => void) => {
+    const stop = watchProfileConfirmation(userId, onLost);
+    stops.push(stop);
+    return stop;
+  };
+
+  beforeEach(() => clearProfileConfirmation());
+  afterEach(() => {
+    stops.splice(0).forEach((stop) => stop());
+    clearProfileConfirmation();
+  });
+
+  it('부를 때 기록이 그 사용자가 아니면 onLost 를 동기로 한 번 부르고, 반환값은 아무것도 하지 않는다', () => {
+    const onLost = vi.fn();
+    const stop = watch(U1, onLost);
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(() => stop()).not.toThrow();
+    markProfileConfirmed(U1);
+    clearProfileConfirmation();
+    expect(onLost).toHaveBeenCalledTimes(1);
+
+    const other = vi.fn();
+    markProfileConfirmed(U2);
+    watch(U1, other);
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+
+  it('기록이 지워지면 지우는 호출 안에서 onLost 를 한 번 부르고 감시를 멈춘다', () => {
+    markProfileConfirmed(U1);
+    const seen: (string | null)[] = [];
+    watch(U1, () => seen.push(getConfirmedProfileUserId()));
+    expect(seen).toEqual([]);
+    clearProfileConfirmation(U1);
+    // 지우는 호출이 돌아오기 전에 이미 불렸다.
+    expect(seen).toEqual([null]);
+    markProfileConfirmed(U1);
+    clearProfileConfirmation();
+    markProfileConfirmed(U2);
+    expect(seen).toEqual([null]);
+  });
+
+  it('같은 사용자를 다시 기록하면 부르지 않고, 다른 사용자를 기록하면 부른다', () => {
+    markProfileConfirmed(U1);
+    const onLost = vi.fn();
+    watch(U1, onLost);
+    markProfileConfirmed(U1);
+    expect(onLost).not.toHaveBeenCalled();
+    markProfileConfirmed(U2);
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(getConfirmedProfileUserId()).toBe(U2);
+  });
+
+  it('반환값으로 감시를 멈추면 더 부르지 않는다. 여러 번 불러도 된다', () => {
+    markProfileConfirmed(U1);
+    const onLost = vi.fn();
+    const stop = watch(U1, onLost);
+    stop();
+    stop();
+    clearProfileConfirmation();
+    markProfileConfirmed(U2);
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('구독자가 기록을 다시 같은 사용자로 되돌려도 한 번 잃은 기록은 onLost 로 알린다', () => {
+    markProfileConfirmed(U1);
+    // 먼저 등록된 구독자가 지워지는 즉시 같은 사용자를 다시 기록한다.
+    const restore = subscribe(() => {
+      if (getConfirmedProfileUserId() === null) markProfileConfirmed(U1);
+    });
+    const onLost = vi.fn();
+    watch(U1, onLost);
+    clearProfileConfirmation();
+    restore();
+    expect(getConfirmedProfileUserId()).toBe(U1);
+    expect(onLost).toHaveBeenCalledTimes(1);
+  });
+
+  it('onLost 의 예외는 기록을 바꾼 쪽이나 다른 구독자에게 닿지 않는다(처음 확인 포함)', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => watch(U1, () => { throw new Error('first'); })).not.toThrow();
+
+    markProfileConfirmed(U1);
+    watch(U1, () => { throw new Error('boom'); });
+    const next = vi.fn();
+    const stopNext = subscribe(next);
+    const other = vi.fn();
+    watch(U1, other);
+    expect(() => clearProfileConfirmation()).not.toThrow();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(other).toHaveBeenCalledTimes(1);
+    expect(getConfirmedProfileUserId()).toBeNull();
+    stopNext();
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+});
+
 const U1 = '11111111-2222-4333-8444-555555555555';
 const U2 = '66666666-7777-4888-9999-000000000000';
 
@@ -153,6 +256,47 @@ describe('AuthStore — 프로필 확인 기록', () => {
     await expect(hasLoadedMemberProfile(U1)).resolves.toBe(false);
   });
 
+  it('토큰 없이 시작한 경로도 다른 탭의 로그아웃(SIGNED_OUT)에서 기록을 지운다', async () => {
+    await signInConfirmed(store, U1);
+    const handler = supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0];
+    await handler('SIGNED_OUT', null);
+    expect(getConfirmedProfileUserId()).toBeNull();
+  });
+
+  it('(e) 토큰 없이 시작한 경로의 SIGNED_IN·TOKEN_REFRESHED 는 예전처럼 재인증하고 최근 로그인을 기록한다', async () => {
+    await signInConfirmed(store, U1);
+    const handler = supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0];
+    vi.mocked(performInstantUserAuthImpl).mockClear();
+    vi.mocked(setLastLoginInfo).mockClear();
+    await handler('SIGNED_IN', { user: { id: U1, app_metadata: { provider: 'google' } } });
+    expect(performInstantUserAuthImpl).toHaveBeenCalledTimes(1);
+    expect(setLastLoginInfo).toHaveBeenCalledTimes(1);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+    await handler('TOKEN_REFRESHED', { user: { id: U1, app_metadata: {} } });
+    expect(performInstantUserAuthImpl).toHaveBeenCalledTimes(2);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+  });
+
+  it('(e) 토큰 없이 시작한 경로도 다른 사용자의 SIGNED_IN 에서 await 전에 기록을 지운다', async () => {
+    await signInConfirmed(store, U1);
+    const handler = supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0];
+    const onLost = vi.fn();
+    watchProfileConfirmation(U1, onLost);
+    vi.mocked(performInstantUserAuthImpl).mockClear();
+    const pending = handler('SIGNED_IN', { user: { id: U2, app_metadata: { provider: 'google' } } });
+    expect(getConfirmedProfileUserId()).toBeNull();
+    expect(onLost).toHaveBeenCalledTimes(1);
+    await pending;
+    expect(performInstantUserAuthImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('(e) 토큰 없이 시작한 경로도 세션을 읽지 못한 INITIAL_SESSION(null)에서는 기록을 지우지 않는다', async () => {
+    await signInConfirmed(store, U1);
+    const handler = supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0];
+    void handler('INITIAL_SESSION', null);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+  });
+
   it('저장소의 사용자가 다른 사용자로 바뀌면 기록을 지운다', async () => {
     await signInConfirmed(store, U1);
     // 프로필이 남아 있어도 사용자가 바뀌면 그 프로필의 확인은 무효다.
@@ -161,5 +305,100 @@ describe('AuthStore — 프로필 확인 기록', () => {
     expect(store.getState().userProfile?.id).toBe(U1);
     await expect(hasLoadedMemberProfile(U1)).resolves.toBe(false);
     await expect(hasLoadedMemberProfile(U2)).resolves.toBe(false);
+  });
+});
+
+// 쿠키에 토큰이 있으면 저장소는 쿠키로 바로 인증한다. 그 경로도 인증 이벤트를 받아야
+// 다른 탭에서 바뀐 사용자(BroadcastChannel 로 오는 SIGNED_IN·SIGNED_OUT)를 따라가고 기록을 지운다.
+describe('AuthStore — 저장된 토큰으로 시작한 경로의 인증 이벤트(D12)', () => {
+  let store: AuthStore;
+  const handler = () => supabaseAuth.onAuthStateChange.mock.calls.at(-1)![0] as
+    (event: string, session: unknown) => Promise<void>;
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 200 })));
+    supabaseAuth.onAuthStateChange.mockReset();
+    supabaseAuth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } });
+    vi.mocked(performInstantUserAuthImpl).mockClear();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(detectStoredAuthToken).mockReturnValueOnce(true);
+    (AuthStore as any).instance = null;
+    store = AuthStore.getInstance();
+  });
+
+  afterEach(() => {
+    (AuthStore as any).instance = null;
+    clearProfileConfirmation();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('쿠키로 바로 인증하면서 인증 이벤트도 구독한다', () => {
+    expect(performInstantUserAuthImpl).toHaveBeenCalledTimes(1);
+    expect(supabaseAuth.onAuthStateChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('(a) 다른 사용자의 SIGNED_IN 은 콜백 안에서 동기로 기록을 지우고 감시자를 부른다', async () => {
+    await signInConfirmed(store, U1);
+    const onLost = vi.fn();
+    const stop = watchProfileConfirmation(U1, onLost);
+    vi.mocked(performInstantUserAuthImpl).mockClear();
+    void handler()('SIGNED_IN', { user: { id: U2, app_metadata: { provider: 'google' } } });
+    // await 없이 바로 확인한다.
+    expect(getConfirmedProfileUserId()).toBeNull();
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(performInstantUserAuthImpl).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('(b) 같은 사용자의 SIGNED_IN·TOKEN_REFRESHED 는 기록을 두고 재인증·최근 로그인 기록·구독자 알림을 하지 않는다', async () => {
+    await signInConfirmed(store, U1);
+    const before = store.getState();
+    const listener = vi.fn();
+    const unsubscribe = store.subscribe(listener);
+    listener.mockClear();
+    vi.mocked(performInstantUserAuthImpl).mockClear();
+    vi.mocked(setLastLoginInfo).mockClear();
+    // 재인증이 불리면 실제처럼 새 사용자 객체로 상태를 바꾼다.
+    const reauth = async (s: any) => {
+      s.updateState({ ...s.getState(), user: { id: U1 } as any });
+    };
+    vi.mocked(performInstantUserAuthImpl).mockImplementationOnce(reauth).mockImplementationOnce(reauth);
+    const session = { user: { id: U1, app_metadata: { provider: 'google' } } };
+    await handler()('SIGNED_IN', session);
+    await handler()('TOKEN_REFRESHED', session);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+    expect(performInstantUserAuthImpl).not.toHaveBeenCalled();
+    expect(setLastLoginInfo).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(before);
+    unsubscribe();
+    // 쓰이지 않은 1회 구현이 다음 시험에 남지 않게 되돌린다.
+    vi.mocked(performInstantUserAuthImpl).mockReset().mockResolvedValue(undefined);
+  });
+
+  it('(d) 세션을 읽지 못한 INITIAL_SESSION(null)은 기록을 지우지 않는다(로그인은 유지된다)', async () => {
+    // auth-js 는 첫 세션 읽기가 재시도 가능한 오류로 실패하면 세션을 지우지 않고 INITIAL_SESSION 에 null 을 준다.
+    // 세션이 정말 없어졌으면 SIGNED_OUT 이 따로 온다((c)).
+    await signInConfirmed(store, U1);
+    const onLost = vi.fn();
+    const stop = watchProfileConfirmation(U1, onLost);
+    void handler()('INITIAL_SESSION', null);
+    expect(getConfirmedProfileUserId()).toBe(U1);
+    expect(onLost).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('(c) 다른 탭이 로그아웃하면(SIGNED_OUT) 기록을 동기로 지우고 감시자를 부른다', async () => {
+    await signInConfirmed(store, U1);
+    const onLost = vi.fn();
+    watchProfileConfirmation(U1, onLost);
+    void handler()('SIGNED_OUT', null);
+    expect(getConfirmedProfileUserId()).toBeNull();
+    expect(onLost).toHaveBeenCalledTimes(1);
   });
 });

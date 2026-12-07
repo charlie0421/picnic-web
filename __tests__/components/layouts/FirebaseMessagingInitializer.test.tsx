@@ -11,7 +11,7 @@ type AuthValue = { user: { id: string } | null; userProfile: { id: string } | nu
 let auth: AuthValue = { user: null, userProfile: null };
 
 type Session = { user: { id: string }; access_token: string };
-type InvokeOptions = { body: unknown; headers?: Record<string, string> };
+type InvokeOptions = { body: unknown; headers?: Record<string, string>; signal?: AbortSignal };
 const sessionOf = (id: string): { data: { session: Session } } => ({
   data: { session: { user: { id }, access_token: `token-${id}` } },
 });
@@ -131,6 +131,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     expect(invoke).toHaveBeenCalledWith('register-push-token', {
       body: { platform: 'web', token: 'fcm-token' },
       headers: { Authorization: 'Bearer token-user-1' },
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -200,6 +201,7 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     expect(invoke).toHaveBeenCalledWith('register-push-token', {
       body: { platform: 'web', token: 'fcm-token' },
       headers: { Authorization: 'Bearer token-user-1' },
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -220,6 +222,174 @@ describe('FirebaseMessagingInitializer — 필수 약관 동의(D12)', () => {
     expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(sentAuthorization).toEqual(['Bearer token-user-1']);
+  });
+
+  // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 그 틈에 기록이 지워지면
+  // 이미 부른 invoke 도 신호로만 멈출 수 있다. 아래 mock 은 틈을 둔 뒤 신호가 중단되지 않았을 때만 보낸다.
+  describe('register-push-token 전송 틈(SDK 의 세션 await)', () => {
+    const sent: InvokeOptions[] = [];
+    let openGap: () => void = () => {};
+    const sdkLikeInvoke = async (_name: string, options: InvokeOptions) => {
+      await new Promise<void>((resolve) => { openGap = resolve; });
+      if (options.signal?.aborted) {
+        // functions-js 는 fetch 의 AbortError 를 던지지 않고 error 로 돌려준다.
+        return { data: null, error: new Error('FunctionsFetchError: aborted') };
+      }
+      sent.push(options);
+      return { data: null, error: null };
+    };
+
+    beforeEach(() => {
+      sent.length = 0;
+      openGap = () => {};
+    });
+
+    async function renderUntilInvoke() {
+      markProfileConfirmed('user-1');
+      auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+      const view = render(<FirebaseMessagingInitializer />);
+      await settle();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      return view;
+    }
+
+    it('invoke 에 중단 신호를 넘긴다', async () => {
+      await renderUntilInvoke();
+      const options = invoke.mock.calls[0][1] as InvokeOptions;
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      expect(options.signal?.aborted).toBe(false);
+    });
+
+    it('틈에서 확인 기록이 지워지면(재로드 403·503) 아무것도 보내지 않고 경고도 남기지 않는다', async () => {
+      invoke.mockImplementationOnce(sdkLikeInvoke);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await renderUntilInvoke();
+
+      act(() => { clearProfileConfirmation('user-1'); });
+      await act(async () => { openGap(); });
+      await settle();
+
+      expect(sent).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('틈에서 언마운트되면 아무것도 보내지 않는다', async () => {
+      invoke.mockImplementationOnce(sdkLikeInvoke);
+      const view = await renderUntilInvoke();
+
+      view.unmount();
+      await act(async () => { openGap(); });
+      await settle();
+
+      expect(sent).toEqual([]);
+      expect(onMessage).not.toHaveBeenCalled();
+    });
+
+    it('중단된 등록이 예외로 끝나도 경고를 남기지 않고 onMessage 를 시작하지 않는다', async () => {
+      invoke.mockImplementationOnce(async (_name: string, options: InvokeOptions) => {
+        await new Promise<void>((resolve) => { openGap = resolve; });
+        if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+        return { data: null, error: null };
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await renderUntilInvoke();
+
+      act(() => { clearProfileConfirmation('user-1'); });
+      await act(async () => { openGap(); });
+      await settle();
+
+      expect(warn).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('기록이 계속 있으면 확인한 세션의 토큰으로 한 번 보낸다', async () => {
+      invoke.mockImplementationOnce(sdkLikeInvoke);
+      await renderUntilInvoke();
+      await act(async () => { openGap(); });
+      await settle();
+
+      expect(sent).toHaveLength(1);
+      expect(sent[0].headers).toEqual({ Authorization: 'Bearer token-user-1' });
+      expect(onMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // 권한 창은 오래 열려 있을 수 있다. 기기 토큰이 없으면 getToken 이 Firebase 에 토큰 등록 요청을 보낸다.
+  describe('알림 권한 응답 뒤', () => {
+    let answerPermission: (value: string) => void = () => {};
+
+    beforeEach(() => {
+      requestPermission.mockImplementationOnce(
+        () => new Promise<string>((resolve) => { answerPermission = resolve; }),
+      );
+    });
+
+    async function renderUntilPermission() {
+      markProfileConfirmed('user-1');
+      auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+      const view = render(<FirebaseMessagingInitializer />);
+      await settle();
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      return view;
+    }
+
+    it('권한을 기다리는 사이 확인 기록이 지워지면 허용돼도 getToken 을 부르지 않는다', async () => {
+      await renderUntilPermission();
+      act(() => { clearProfileConfirmation('user-1'); });
+      await act(async () => { answerPermission('granted'); });
+      await settle();
+      expect(getToken).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it('권한을 기다리는 사이 언마운트되면 허용돼도 getToken 을 부르지 않는다', async () => {
+      const view = await renderUntilPermission();
+      view.unmount();
+      await act(async () => { answerPermission('granted'); });
+      await settle();
+      expect(getToken).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    });
+  });
+
+  it('권한 창이 열린 사이 확인 기록이 지워지면 허용돼도 getToken 을 부르지 않는다(다시 그리기 전)', async () => {
+    // 기록을 act 밖, 권한 응답 직전에 지운다. 효과 정리(cancelled)보다 권한 다음 줄이 먼저 돌므로
+    // 중단 신호·기록 확인이 막아야 통과한다.
+    requestPermission.mockImplementationOnce(async () => {
+      clearProfileConfirmation('user-1');
+      return 'granted';
+    });
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    await settle();
+
+    expect(getToken).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('FCM 토큰을 기다리는 사이 확인 기록이 지워지면 세션을 읽지 않고 등록하지 않는다', async () => {
+    // 기록을 act 밖, getToken 이 끝나기 직전에 지운다. 다시 그리기(효과 정리 → cancelled)가 오기 전에
+    // getToken 다음 줄이 돌므로, cancelled 가 아니라 기록 확인이 막아야 통과한다.
+    getToken.mockImplementationOnce(async () => {
+      clearProfileConfirmation('user-1');
+      return 'fcm-token';
+    });
+    markProfileConfirmed('user-1');
+    auth = { user: { id: 'user-1' }, userProfile: { id: 'user-1' } };
+    render(<FirebaseMessagingInitializer />);
+    await settle();
+    expect(getToken).toHaveBeenCalledTimes(1);
+    await settle();
+
+    expect(getSession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it('운영 빌드가 아니면 프로필이 있어도 시작하지 않는다', async () => {

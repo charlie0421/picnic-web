@@ -19,6 +19,10 @@ export interface UserNotification {
 export interface NotificationFetchOptions {
   from?: number;
   limit?: number;
+  // 개인 알림의 회원. 주면 세션의 사용자를 묻지 않는다(다른 탭이 바꾼 세션을 따르지 않게, D12).
+  userId?: string;
+  // 개인 알림 조회의 중단 신호
+  signal?: AbortSignal;
 }
 
 export interface NotificationService {

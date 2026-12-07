@@ -35,9 +35,18 @@ vi.mock('@/lib/supabase/client', () => ({
 // 개인 투표 기록 읽기는 회원 프로필이 로드된 뒤에만 한다(PICNIC-3353 D12). 프로필은 인증 저장소에서 읽는다.
 const authStoreMocks = vi.hoisted(() => ({
   state: { userProfile: null as { id: string } | null },
+  // 프로필 판정이 저장소를 읽을 때 부른다. 판정과 요청 사이의 변화를 만들 때 쓴다.
+  onRead: null as (() => void) | null,
 }));
 vi.mock('@/lib/supabase/auth-store', () => ({
-  AuthStore: { getInstance: () => ({ getState: () => authStoreMocks.state }) },
+  AuthStore: {
+    getInstance: () => ({
+      getState: () => {
+        authStoreMocks.onRead?.();
+        return authStoreMocks.state;
+      },
+    }),
+  },
 }));
 
 const baseVote = {
@@ -103,6 +112,7 @@ describe('useVotePolling cost guards', () => {
     supabaseMocks.authGetUser.mockResolvedValue({ data: { user: null }, error: null });
     supabaseMocks.votePickReturns.mockResolvedValue({ data: [], error: null });
     authStoreMocks.state = { userProfile: null };
+    authStoreMocks.onRead = null;
     clearProfileConfirmation();
     vi.stubGlobal('fetch', vi.fn().mockImplementation(okResponse));
   });
@@ -475,6 +485,93 @@ describe('useVotePolling cost guards', () => {
       expect(supabaseMocks.from).toHaveBeenCalledTimes(1);
       expect(supabaseMocks.from).toHaveBeenCalledWith('vote_pick');
       expect(result.current.userVote).not.toBeNull();
+    });
+
+    // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 이 mock 은 그 틈을 둔 뒤
+    // abortSignal 로 받은 신호가 중단되지 않았을 때만 "보낸다". 중단되면 postgrest-js 처럼 error 로 돌려준다.
+    describe('vote_pick 전송 틈(SDK 의 세션 await)', () => {
+      const sent: AbortSignal[] = [];
+      let openGap: () => void = () => {};
+
+      beforeEach(() => {
+        sent.length = 0;
+        openGap = () => {};
+        supabaseMocks.authGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+        authStoreMocks.state = { userProfile: { id: 'user-1' } };
+        markProfileConfirmed('user-1');
+        vi.mocked(fetch).mockImplementation(() =>
+          new Response(
+            JSON.stringify({ vote: { ...baseVote, vote_item: [{ id: 7, vote_total: 3 }] }, rewards: [] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+        supabaseMocks.votePickReturns.mockImplementation(async () => {
+          const signal = supabaseMocks.votePickAbortSignal.mock.calls.at(-1)?.[0] as AbortSignal | undefined;
+          await new Promise<void>((resolve) => { openGap = resolve; });
+          if (signal?.aborted) {
+            return {
+              data: null,
+              error: { message: 'AbortError: aborted', details: '', hint: 'Request was aborted', code: '' },
+            };
+          }
+          if (signal) sent.push(signal);
+          return { data: [{ vote_item_id: 7, amount: 5, created_at: '2026-12-01T00:00:00.000Z' }], error: null };
+        });
+      });
+
+      async function pollOnce() {
+        const view = renderPolling();
+        await flushAsyncWork();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        return view;
+      }
+
+      it('틈에서 확인 기록이 지워지면 보내지 않고, 연결 실패로 세지 않고, 적용한 공개 데이터는 그대로다', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const { result } = await pollOnce();
+        expect(supabaseMocks.votePickReturns).toHaveBeenCalledTimes(1);
+
+        act(() => { clearProfileConfirmation('user-1'); });
+        await act(async () => { openGap(); });
+        await flushAsyncWork();
+
+        expect(sent).toEqual([]);
+        expect(error).not.toHaveBeenCalled();
+        expect(result.current.connectionQuality.consecutiveErrors).toBe(0);
+        expect(result.current.pollingErrorCount).toBe(0);
+        expect(result.current.voteItems.map((item) => item.id)).toEqual([7]);
+        expect(result.current.lastPollingUpdate).not.toBeNull();
+        expect(result.current.userVote).toBeNull();
+      });
+
+      it('프로필 판정의 답과 요청 사이에 확인 기록이 지워지면 읽기를 시작하지 않는다', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        // 판정이 기록을 읽은 직후(같은 차례의 다음 마이크로태스크)에 기록이 지워진다.
+        authStoreMocks.onRead = () => {
+          authStoreMocks.onRead = null;
+          queueMicrotask(() => clearProfileConfirmation('user-1'));
+        };
+        const { result } = await pollOnce();
+        await act(async () => { openGap(); });
+        await flushAsyncWork();
+
+        expect(sent).toEqual([]);
+        expect(error).not.toHaveBeenCalled();
+        expect(result.current.connectionQuality.consecutiveErrors).toBe(0);
+        expect(result.current.voteItems.map((item) => item.id)).toEqual([7]);
+      });
+
+      it('기록이 계속 있으면 한 번 보내고 본인 투표 기록을 반영한다', async () => {
+        const { result } = await pollOnce();
+        await act(async () => { openGap(); });
+        await flushAsyncWork();
+
+        expect(sent).toHaveLength(1);
+        expect(result.current.userVote).not.toBeNull();
+        expect(result.current.connectionQuality.consecutiveErrors).toBe(0);
+      });
     });
   });
 

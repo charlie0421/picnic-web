@@ -6,8 +6,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 const getUser = vi.fn();
-const eq = vi.fn(async () => ({ error: null }));
-const update = vi.fn(() => ({ eq }));
+// postgrest-js 처럼 eq 뒤에 abortSignal 을 붙일 수 있고, 어느 단계에서든 await 할 수 있다.
+type UpdateResult = { error: unknown };
+const updateBuilder = {
+  abortSignal: vi.fn((_signal: AbortSignal) => updateBuilder),
+  then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
+    Promise.resolve<UpdateResult>({ error: null }).then(done, fail),
+};
+const eq = vi.fn((_column: string, _value: string) => updateBuilder);
+const update = vi.fn((_values: Record<string, string>) => ({ eq }));
 const from = vi.fn(() => ({ update }));
 const getState = vi.fn();
 const mockReplace = vi.fn();
@@ -67,5 +74,69 @@ describe('useLocaleRouter.changeLocale — 필수 약관 동의(D12)', () => {
     expect(from).toHaveBeenCalledWith('user_profiles');
     expect(update).toHaveBeenCalledWith({ language: 'zh' });
     expect(eq).toHaveBeenCalledWith('id', 'user-1');
+    expect(updateBuilder.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+  });
+
+  // SDK 는 실제 전송 전에 세션을 await 한다(supabase-js lib/fetch.ts). 이 mock 은 그 틈을 둔 뒤
+  // abortSignal 로 받은 신호가 중단되지 않았을 때만 "보낸다". 중단되면 postgrest-js 처럼 error 로 돌려준다.
+  describe('user_profiles 쓰기 전송 틈(SDK 의 세션 await)', () => {
+    const sent: Record<string, string>[] = [];
+    let openGap: () => void = () => {};
+    let reachedGap: () => void = () => {};
+
+    beforeEach(() => {
+      sent.length = 0;
+      getState.mockReturnValue({ userProfile: { id: 'user-1' } });
+      markProfileConfirmed('user-1');
+      update.mockImplementationOnce((values: Record<string, string>) => {
+        let signal: AbortSignal | undefined;
+        const builder = {
+          abortSignal: (next: AbortSignal) => { signal = next; return builder; },
+          then: (done: (value: UpdateResult) => unknown, fail?: (reason: unknown) => unknown) =>
+            (async (): Promise<UpdateResult> => {
+              reachedGap();
+              await new Promise<void>((resolve) => { openGap = resolve; });
+              if (signal?.aborted) return { error: { message: 'AbortError: aborted', code: '' } };
+              sent.push(values);
+              return { error: null };
+            })().then(done, fail),
+        };
+        return { eq: () => builder };
+      });
+    });
+
+    async function startChange() {
+      const reached = new Promise<void>((resolve) => { reachedGap = resolve; });
+      const { result } = renderHook(() => useLocaleRouter());
+      let done: Promise<void> = Promise.resolve();
+      await act(async () => {
+        done = Promise.resolve(result.current.changeLocale('ja'));
+        await reached;
+      });
+      // async 함수가 Promise 를 그대로 돌려주면 그 완료를 기다리므로 감싸서 돌려준다.
+      return { done };
+    }
+
+    it('틈에서 확인 기록이 지워지면 쓰지 않고 경고도 남기지 않는다. 쿠키는 그대로 바꾼다', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { done } = await startChange();
+
+      clearProfileConfirmation('user-1');
+      await act(async () => { openGap(); await done; });
+
+      expect(sent).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      expect(document.cookie).toContain('locale=ja');
+      warn.mockRestore();
+      error.mockRestore();
+    });
+
+    it('기록이 계속 있으면 한 번 쓴다', async () => {
+      const { done } = await startChange();
+      await act(async () => { openGap(); await done; });
+      expect(sent).toEqual([{ language: 'ja' }]);
+    });
   });
 });

@@ -16,6 +16,16 @@ type IssuedAd = {
   rewards: { view: number; more: number };
 };
 
+// 발급받은 사용자의 세션일 때만 그 토큰을 준다. 호출자는 이 비교 뒤 await 없이 바로 보낸다.
+function issuedUserAuth(
+  session: { access_token?: string; user?: { id?: string } } | null,
+  issuedUserId: string | null,
+): string | null {
+  return session?.access_token && issuedUserId && session.user?.id === issuedUserId
+    ? `Bearer ${session.access_token}`
+    : null;
+}
+
 export default function ShortformAdPlayerPage() {
   const supabase = createBrowserSupabaseClient();
   const [ad, setAd] = useState<IssuedAd | null>(null);
@@ -37,16 +47,16 @@ export default function ShortformAdPlayerPage() {
     return () => data.subscription.unsubscribe();
   }, [supabase]);
 
-  const getAuthToken = useCallback(async () => {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    return token ? `Bearer ${token}` : null;
-  }, [supabase]);
+  // 광고를 발급받은 사용자. 이 페이지에는 확인 기록(D12)이 없어서, 다른 탭이 바꾼 세션의 토큰으로 보내지 않게 고정한다.
+  const issuedUserIdRef = useRef<string | null>(null);
 
   const invokeIssue = useCallback(async () => {
     setIssuing(true);
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      const auth = token ? `Bearer ${token}` : null;
+      issuedUserIdRef.current = data.session?.user?.id ?? null;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/ad-shortform-issue`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
       if (auth) headers.set('Authorization', auth);
@@ -71,16 +81,18 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setIssuing(false);
     }
-  }, [getAuthToken]);
+  }, [supabase]);
 
   const callView = useCallback(async () => {
     if (!tokens?.view_token || callingView) return;
     setCallingView(true);
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const auth = issuedUserAuth(data.session, issuedUserIdRef.current);
+      if (!auth) return;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/callback-ad-shortform-view`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
-      if (auth) headers.set('Authorization', auth);
+      headers.set('Authorization', auth);
       const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ token: tokens.view_token }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || 'view failed');
@@ -89,16 +101,18 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setCallingView(false);
     }
-  }, [tokens?.view_token, getAuthToken, callingView]);
+  }, [tokens?.view_token, supabase, callingView]);
 
   const callMore = useCallback(async () => {
     if (!tokens?.more_token || callingMore) return;
     setCallingMore(true);
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const auth = issuedUserAuth(data.session, issuedUserIdRef.current);
+      if (!auth) return;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/callback-ad-shortform-more`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
-      if (auth) headers.set('Authorization', auth);
+      headers.set('Authorization', auth);
       const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ token: tokens.more_token }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || 'more failed');
@@ -107,7 +121,7 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setCallingMore(false);
     }
-  }, [tokens?.more_token, getAuthToken, callingMore]);
+  }, [tokens?.more_token, supabase, callingMore]);
 
   // 페이지 진입 시 광고 발급
   useEffect(() => {
@@ -163,7 +177,8 @@ export default function ShortformAdPlayerPage() {
     // The original destination is always available if measurement fails.
     let next = destination;
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const auth = issuedUserAuth(data.session, issuedUserIdRef.current);
       if (auth) {
         const response = await fetch(new URL('/rest/v1/rpc/issue_kpop_campaign_click',process.env.NEXT_PUBLIC_SUPABASE_URL),{
           method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(2500),
