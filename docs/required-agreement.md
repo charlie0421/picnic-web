@@ -67,6 +67,7 @@
   - 이 호스트는 차트 화면이 아닌 화면 요청을 `www.picnic.fan` 의 같은 경로로 보낸다. 동의 화면 요청도 그렇게 간다.
   - 그래서 브라우저는 이 호스트에서 동의 화면으로 자동 이동하지 않는다. 세션 쿠키가 호스트 전용이라, 주 호스트로 간 요청에는 거절된 세션이 실리지 않기 때문이다. `redirectToRequiredAgreement()` 는 이 호스트에서 아무것도 하지 않는다(5절).
   - 팬덤 탐색기(`components/charts/FandomExplorer.tsx`)는 `/api/kpop-chart/fandom` 이 403 `REQUIRED_AGREEMENT` 로 답하면 그 자리에 안내를 보인다. 안내에는 동의 화면 링크(`/{lang}/required-agreement`, 새 탭, `returnTo` 없음)와 다시 시도 버튼이 있다. 권한 없음 문구와 기업용 링크는 보이지 않는다.
+  - 안내 문구(`kpop_fandom.agreementRequired`)는 이 화면에 로그인한 계정으로 Picnic 사이트나 앱에서 필수 약관에 동의하라고 알린다. 세션은 호스트마다 따로다. 그래서 차트 호스트와 주 사이트에 서로 다른 계정이 로그인해 있을 수 있다.
   - 동의는 계정별로 서버에 저장된다. 그래서 같은 계정이 주 사이트나 앱에서 동의하면 다시 시도가 성공한다.
 - Supabase 환경 변수가 없으면 미들웨어는 판정하지 않고 통과한다.
 
@@ -92,11 +93,13 @@
 
 - 화면은 세션의 계정을 계정 줄(`required_agreement_account_label`)로 보여 준다. 계정 줄의 값은 `lib/required-agreement/browser-identity.ts` 의 `accountLabel` 이다.
   - 이메일이 비어 있지 않은 문자열이면 이메일을 쓴다.
-  - 이메일이 없으면 로그인 제공자가 준 `user_metadata` 의 `name`, `full_name`, `nickname`, `preferred_username`, `user_name` 을 이 순서로 본다. 앞뒤 공백을 지운 뒤 보이는 글자가 있는 첫 문자열을 쓴다. 80 코드 포인트를 넘으면 자른다.
-    - 유니코드 서식 문자(`Cf`), 제어 문자(`Cc`), 기본 무시 문자(`Default_Ignorable_Code_Point`), 공백, 점자 빈칸(U+2800)만 남는 값은 건너뛴다. 예: U+200B, U+2060, 한글 채움 문자 U+3164.
+  - 이메일이 없으면 로그인 제공자가 준 `user_metadata` 의 `name`, `full_name`, `nickname`, `preferred_username`, `user_name` 을 이 순서로 본다. 각 값은 앞뒤 공백을 지우고 80 코드 포인트까지 자른다. 자른 값에 보이는 글자가 있는 첫 문자열을 쓴다.
+    - 자른 값에 유니코드 서식 문자(`Cf`), 제어 문자(`Cc`), 기본 무시 문자(`Default_Ignorable_Code_Point`), 공백, 점자 빈칸(U+2800)만 남으면 그 값은 건너뛴다. 예: U+200B, U+2060, 한글 채움 문자 U+3164. 앞 80 코드 포인트가 이런 문자로 차 있으면 그 뒤에 보이는 글자가 있어도 건너뛴다.
     - 이 판정은 값을 고를 때만 쓴다. 보여 주는 값에서는 이 문자들을 지우지 않는다. 그래서 이름 속의 ZWJ(U+200D)는 그대로 남는다.
     - 브라우저가 유니코드 속성 정규식을 지원하지 않으면 이 판정을 하지 않는다. 이때는 앞뒤 공백을 지운 뒤 비어 있지 않은 첫 문자열을 쓴다.
-  - 둘 다 없으면 계정 줄을 보여 주지 않는다(8절).
+  - 둘 다 없으면 로그인 제공자 이름과 사용자 id 의 앞 8자를 `{제공자} · {id 앞 8자}` 형식으로 쓴다(예: `Apple · 1a2b3c4d`). 제공자 이름은 고정 표에서 고른다: `google` → `Google`, `apple` → `Apple`, `kakao` → `Kakao`, `wechat` → `WeChat`. 제공자가 이 표에 없거나 값이 없으면 `ID {id 앞 8자}` 를 쓴다(8절).
+    - 제공자 값은 세션 사용자의 `app_metadata.provider` 에서 읽는다. 그 값이 문자열이 아니면 액세스 토큰의 `app_metadata.provider` 클레임에서 읽는다.
+    - 그래서 유효한 세션에서는 계정 줄의 값이 늘 있다.
   - 값은 글자로만 그린다. HTML 로 해석하지 않는다.
 - 체크박스 두 개(이용약관, 개인정보 처리방침)는 해제 상태로 시작한다. 두 값이 모두 `true` 일 때만 제출한다.
 - 제출 직전에 저장된 세션을 다시 읽는다. 계정이 바뀌었거나 로그아웃했으면 제출하지 않는다.
@@ -147,13 +150,16 @@
 - 브라우저가 Supabase 를 직접 부르는 요청과 `/supabase-proxy` 요청은 웹이 판정하지 않는다. 이 차단은 공용 서버(Supabase) 단계의 몫이다.
 - 결제 정산 경로(`SETTLEMENT`)는 막지 않는다. 그래서 회원이 PayPal 에서 직접 만든 주문도 `/api/payment/paypal/capture-order` 로 정산될 수 있다.
 - 브라우저가 Supabase 로 회원 본인 자료를 직접 읽거나 쓰는 동작은 회원 프로필(`/api/user/profile` 200)이 로드됐을 때만 한다. FCM 토큰 등록, 프로필 언어 저장, 투표 상세 화면의 본인 투표 기록(`vote_pick`) 조회, 헤더의 읽지 않은 알림 수(`user_notifications`) 조회가 여기에 든다.
-  - 프로필 로드가 한 번 실패하면 FCM 등록은 프로필이 다시 로드될 때(다음 페이지 로드)까지 기다린다.
+  - 프로필 로드가 한 번 실패하면 FCM 등록은 프로필이 다시 로드될 때까지 기다린다. 같은 페이지에서 뒤의 프로필 로드가 성공하면 그때 등록을 다시 시작한다. 그런 로드가 없으면 다음 페이지 로드에서 시작한다.
   - FCM 등록 요청은 확인한 세션의 액세스 토큰을 `Authorization` 헤더에 고정한다. 확인 뒤에 다른 탭에서 계정이 바뀌어도 바뀐 계정으로 등록하지 않는다.
   - 투표 상세 화면은 프로필이 로드된 뒤의 폴링부터 본인 투표 기록을 읽는다. 그 전에는 공개 집계만 갱신한다.
   - 개발 환경(`NODE_ENV=development`)의 대체 프로필은 `/api/user/profile` 이 동의 판정으로 거절했을 때(`REQUIRED_AGREEMENT_UNAVAILABLE`, `UNAUTHORIZED`) 만들지 않는다(`lib/supabase/auth-store-profile.ts`). 그 밖의 실패(코드 없는 401, 500, 네트워크 오류 등)에서는 대체 프로필을 만든다. 운영 환경에서는 대체 프로필을 만들지 않는다.
   - 프로필이 로드됐다는 판정에는 두 조건이 모두 필요하다. 저장소의 프로필 id 가 사용자와 같아야 한다. 그리고 그 사용자에 대해 `/api/user/profile` 이 성공했다는 확인 기록이 있어야 한다(`lib/supabase/auth-store-profile-confirmation.ts`). 기록은 성공 응답(같은 사용자, 탈퇴하지 않은 계정)에서만 남는다. 로드가 실패하거나, 로그아웃하거나, 사용자나 프로필이 바뀌면 기록을 지운다. 그래서 개발 환경의 대체 프로필은 같은 id 라도 증거가 아니다. 이 판정을 쓰는 곳은 다음 다섯이다.
     - `hasLoadedMemberProfile`(`lib/required-agreement/handle-required-agreement.ts`)을 쓰는 곳: 투표 상세 화면의 본인 투표 기록 조회(`components/client/vote/detail/useVotePolling.ts`), 회원이 언어를 바꿀 때의 저장(`hooks/useLocaleRouter.ts`).
-    - `getConfirmedProfileUserId()` 를 직접 비교하는 곳: FCM 등록(`components/layouts/FirebaseMessagingInitializer.tsx`), 첫 방문의 기기 언어 저장(`components/providers/LanguageSyncProvider.tsx`), 헤더의 읽지 않은 알림 수 조회(`components/layouts/Header.tsx`).
+    - 확인 기록을 구독하는 곳(`hooks/useConfirmedProfileUserId.ts` 의 `useConfirmedProfileUserId`): FCM 등록(`components/layouts/FirebaseMessagingInitializer.tsx`), 헤더의 읽지 않은 알림 수 조회(`components/layouts/Header.tsx`). 프로필 재로드가 실패하면 저장소 상태는 그대로이고 기록만 지워진다. 이때도 두 곳은 기록의 변화를 받아 다시 그린다.
+      - 다시 그리기는 기록이 지워진 뒤에 온다. 그래서 요청 시점에도 `getConfirmedProfileUserId()` 를 직접 비교한다. 알림 수 조회(`hooks/useUnreadNotificationCount.ts`)는 요청마다 직전에 비교한다. 기록이 지워진 뒤에 도착한 답은 버린다. FCM 등록은 시작할 때, 알림 권한 요청 직전, `register-push-token` 호출 직전에 비교한다.
+      - 그래서 동의한 회원도 프로필 재로드가 실패하면, 뒤의 프로필 로드가 성공할 때까지 FCM 등록과 알림 수 조회를 하지 않는다.
+    - `getConfirmedProfileUserId()` 를 직접 비교하는 곳: 첫 방문의 기기 언어 저장(`components/providers/LanguageSyncProvider.tsx`).
   - 프로필 응답을 기다리는 사이 저장소의 사용자가 이 로드의 사용자가 아니게 되면(다른 사용자로 바뀌었거나 로그아웃했으면) 그 응답을 버린다. 확인 기록을 남기지 않고, 프로필을 저장하지 않는다. 탈퇴 계정 처리(로그아웃, `?error=withdrawn` 로그인 화면 이동)도 하지 않는다. 개발 환경의 대체 프로필도 만들지 않는다. 로드 결과는 `null` 이다(`lib/supabase/auth-store-profile.ts`).
   - 헤더의 읽지 않은 알림 수 조회(`hooks/useUnreadNotificationCount.ts`)는 브라우저가 Supabase 의 `user_notifications` 를 직접 읽고, 탭이 보이는 동안 30초마다 반복한다. 헤더는 관리자 프로필(`is_admin` 또는 `is_super_admin`)이고 위의 두 조건(같은 id, 확인 기록)을 모두 갖췄을 때만 이 조회를 시작한다. 개발 환경의 대체 프로필은 `is_admin: true` 이지만 확인 기록이 없어서 이 조회를 시작하지 않는다.
   - 기기 언어 저장은 `locale` 쿠키가 없는 첫 방문에만 시도한다. 그때 프로필이 없으면 저장을 건너뛰고, 쿠키가 이미 생겨 다시 시도하지 않는다. 회원이 언어를 바꿀 때의 저장은 그 시점에 프로필이 로드돼 있을 때만 한다.
@@ -161,7 +167,7 @@
   - 다른 탭의 로그인이 그 읽기와 쓰기 사이에 끝나면, 이 브라우저에 저장된 그 계정의 쿠키가 지워진다. 그 계정은 다시 로그인해야 한다. 서버 세션은 폐기되지 않는다. 자료가 보이거나 바뀌지도 않는다.
   - 삭제를 남기는 이유: 지우지 않으면 탈퇴한 계정의 쿠키가 남는다. 인증 저장소는 시작할 때 네트워크 확인 없이 쿠키의 토큰을 믿는다(`lib/supabase/auth-store-auth.ts`). 로그인 화면은 로그인한 방문자를 다른 화면으로 보낸다(`components/client/auth/login/LoginScreen.tsx`). 그래서 액세스 토큰이 만료될 때까지 브라우저는 탈퇴한 계정을 로그인 상태로 보여 준다.
   - 서버에서 지우면(응답의 `Set-Cookie`) 이 구간이 더 넓다. 그래서 본인 탈퇴 경로는 쿠키를 지우지 않는다. 미들웨어도 세션 갱신이나 확인에 실패했을 때 쿠키를 지우지 않는다(`user_profiles.deleted_at` 이 있는 계정의 세션은 이 변경 전부터 미들웨어가 지운다).
-- 동의 화면은 이메일도, 보이는 글자가 있는 `user_metadata` 의 이름도 없는 계정을 이름으로 밝히지 못한다(6절). 이 계정에서는 계정 줄과 탈퇴 확인 단계의 대상 계정 줄이 모두 보이지 않는다. 다른 탭에서 이 계정으로 바뀌면 계정 변경 안내(`required_agreement_error_session_changed`)만 그 사실을 알린다.
+- 동의 화면은 이메일도, 보이는 글자가 있는 `user_metadata` 의 이름도 없는 계정을 로그인 제공자와 사용자 id 의 앞 8자로 밝힌다(예: `Apple · 1a2b3c4d`, 6절). 제공자가 고정 표에 없으면 `ID` 와 id 앞 8자로 밝힌다. 계정 줄과 탈퇴 확인 단계의 대상 계정 줄에 이 값이 보인다. 회원은 이 id 조각을 자기 계정으로 알아보지 못할 수 있다.
 - 로그인한 화면 요청마다 상태 RPC 가 한 번 더 나간다. 면제 경로와 화면이 아닌 경로는 제외한다.
 - 미들웨어의 탈퇴 확인 조회(`user_profiles.deleted_at`)에는 시간 제한이 없다. 이 변경 전부터 있던 동작이다. postgrest-js 는 네트워크 오류와 503·520 응답에 GET 을 다시 보낸다(대기 1·2·4초). 그 동안 화면 응답이 늦어질 수 있다.
 - 본인 탈퇴는 `delete-user` Edge Function(picnic-supabase)의 토큰 검증에 의존한다. `delete-user` 는 사용자 토큰을 프로젝트의 대칭 JWT 비밀 값(HS256)으로 검증한다. 2026-12-08 운영 로그에서 사용자 토큰은 모두 HS256 이었다. 프로젝트가 비대칭 서명 키(ES256 등)로 바꾸면 `delete-user` 가 사용자 토큰을 거절한다. 그러면 웹과 앱의 본인 탈퇴가 실패한다. 서명 키를 바꾸기 전에 `delete-user` 의 검증 방식을 먼저 바꾼다.
