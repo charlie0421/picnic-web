@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // public SDK app and the isolated catalog URL. Catalog, reviewer and headers are fakes; every value is synthetic.
 const HOST = 'paypal-sandbox.preview.example.invalid';
 const DB = 'https://xbnqqoqgewyiyowfkiwd.supabase.co';
-const fake = vi.hoisted(() => ({ headers: new Map<string, string>() }));
+const fake = vi.hoisted(() => ({ headers: new Map<string, string>(), user: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as string | null }));
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: async () => ({ auth: { getUser: async () => ({
+    data: { user: fake.user ? { id: fake.user } : null }, error: null,
+  }) } }),
+}));
 vi.mock('next/headers', () => ({ headers: async () => ({ get: (name: string) => fake.headers.get(name) ?? null }) }));
 vi.mock('@/lib/payment/portone-hosted/reviewer', () => ({ reviewerSession: async () => null }));
 vi.mock('@/components/client/star-candy/StarCandyProductsPresenter', () => ({ StarCandyProductsPresenter: () => null }));
@@ -21,6 +26,7 @@ function stubScope(patch: Record<string, string | undefined> = {}) {
     PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
     VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
     NEXT_PUBLIC_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST,
+    PAYPAL_OVERSEAS_SANDBOX_USER_ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
       bindingVersion: '1', bindingHash: 'b'.repeat(64), clientId: 'synthetic-sandbox-client' }),
     PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: 'Q7pPriv-synthetic-sandbox-secret',
@@ -33,17 +39,23 @@ function stubScope(patch: Record<string, string | undefined> = {}) {
 async function advertised(headers: Record<string, string>): Promise<unknown> {
   fake.headers = new Map(Object.entries(headers));
   const { default: Fetcher } = await import('@/components/server/star-candy/StarCandyProductsFetcher');
-  const element = await Fetcher({}) as { props: { payPalOverseasSandbox: unknown } };
-  return element.props.payPalOverseasSandbox;
+  const element = await Fetcher({}) as { props: { payPalSandboxActorId: unknown } };
+  return element.props.payPalSandboxActorId;
 }
 
-beforeEach(() => { vi.stubGlobal('fetch', vi.fn(() => { throw new Error('UNEXPECTED_NETWORK'); })); });
+beforeEach(() => { fake.user = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; vi.stubGlobal('fetch', vi.fn(() => { throw new Error('UNEXPECTED_NETWORK'); })); });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('storefront PayPal advertisement', () => {
   it('advertises ordinary PayPal only inside the scope with the pinned public app', async () => {
     stubScope();
-    expect(await advertised({ host: HOST })).toBe(true);
+    expect(await advertised({ host: HOST })).toBe(fake.user);
+  });
+
+  it.each([null, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'])('hides checkout for session %s', async (actor) => {
+    stubScope();
+    fake.user = actor;
+    expect(await advertised({ host: HOST })).toBeUndefined();
   });
 
   it.each([
@@ -63,6 +75,6 @@ describe('storefront PayPal advertisement', () => {
     ['a production deployment', { host: HOST }, { VERCEL_ENV: 'production' }],
   ] as const)('does not advertise with %s', async (_label, headers, patch) => {
     stubScope(patch);
-    expect(await advertised(headers)).toBe(false);
+    expect(await advertised(headers)).toBeUndefined();
   });
 });

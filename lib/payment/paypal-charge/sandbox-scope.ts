@@ -25,6 +25,7 @@ type HeaderSource = { get(name: string): string | null };
 const PRODUCTION_SUPABASE_REF = 'xtijtefcycoeqludlngc';
 const PRODUCTION_HOSTS: ReadonlySet<string> = new Set(['picnic.fan', 'www.picnic.fan']);
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PROJECT = /^prj_[A-Za-z0-9]{8,64}$/;
 const REF = /^[A-Za-z][A-Za-z0-9._-]{0,127}$/;
 const VERSION = /^[1-9][0-9]{0,18}$/;
@@ -95,7 +96,8 @@ function readPinnedBinding(env: Env): PinnedBinding | null {
 function openPinnedBinding(env: Env): PinnedBinding | null {
   try {
     if (env.PAYPAL_OVERSEAS_SANDBOX_ENABLED !== 'true' || env.VERCEL_ENV !== 'preview'
-      || env.VERCEL_GIT_COMMIT_REF !== PAYPAL_OVERSEAS_SANDBOX_GIT_REF) return null;
+      || env.VERCEL_GIT_COMMIT_REF !== PAYPAL_OVERSEAS_SANDBOX_GIT_REF
+      || !exact(env.PAYPAL_OVERSEAS_SANDBOX_USER_ID, USER_ID)) return null;
     const project = env.PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID;
     if (!exact(project, PROJECT) || env.VERCEL_PROJECT_ID !== project || !isolatedDatabase(env)) return null;
     return readPinnedBinding(env);
@@ -133,6 +135,11 @@ export function isPayPalSandboxHost(host: string | null | undefined, env: Env = 
 /** The scope for one request: the deployment part and the exact host from payPalSandboxRequestHost. */
 export function isPayPalOverseasSandboxOpen(host: string | null | undefined, env: Env = process.env): boolean {
   return isPayPalSandboxDeploymentOpen(env) && isPayPalSandboxHost(host, env);
+}
+
+/** The deployed trial has one account. The server checks the authenticated ID. */
+export function isPayPalSandboxActor(userId: string | null | undefined, env: Env = process.env): boolean {
+  return exact(env.PAYPAL_OVERSEAS_SANDBOX_USER_ID, USER_ID) && userId === env.PAYPAL_OVERSEAS_SANDBOX_USER_ID;
 }
 
 /**
@@ -186,6 +193,7 @@ export class SandboxBindingRefused extends Error {
 export function overseasSandboxBindingSource(inner: ChargeBindingSource, env: Env = process.env): ChargeBindingSource {
   return {
     async getProviderBinding(actorUserId, orderId) {
+      if (!isPayPalSandboxActor(actorUserId, env)) throw new SandboxBindingRefused();
       const binding = await inner.getProviderBinding(actorUserId, orderId);
       if ('kind' in binding) return binding;
       if (!matchesPinnedSandboxBinding(binding, env)) throw new SandboxBindingRefused();

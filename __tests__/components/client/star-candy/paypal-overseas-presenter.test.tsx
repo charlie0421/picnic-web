@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 // Real presenter, handlers and PayPal dialog. Auth, the PayPal SDK, layout chrome and the network are fakes.
-// payPalOverseasSandbox stands for the server-only scope decision; the browser never decides it.
+// payPalSandboxActorId is the authenticated actor selected by the server; the browser never decides it.
 const MEMBER = '11111111-1111-4111-8111-111111111111';
 const mocks = vi.hoisted(() => ({ auth: { user: null as null | { id: string }, userProfile: null as null | Record<string, boolean>,
   isInitialized: true }, showLoginRequired: vi.fn(async () => false), withdrawn: vi.fn(async () => false) }));
@@ -31,7 +31,7 @@ vi.mock('@/lib/payment/portone-hosted/review-window', () => ({ openReviewWindow:
 const products = [{ id: 'STAR_100', star_candy: 100, web_price_krw: 1000, web_price_usd: 1, product_name: 'Star 100',
   web_bonus_amount: 0, web_description: null, web_display_order: 1 }] as any[];
 
-async function renderPresenter(props: { payPalOverseasSandbox?: boolean; reviewerId?: string } = {}) {
+async function renderPresenter(props: { payPalSandboxActorId?: string; payPalSandboxOnly?: boolean; reviewerId?: string } = {}) {
   const { StarCandyProductsPresenter } = await import('@/components/client/star-candy/StarCandyProductsPresenter');
   render(<StarCandyProductsPresenter products={products} error={null} {...props} />);
   return screen.getByText<HTMLButtonElement>('star_candy_purchase', { selector: 'button' });
@@ -50,7 +50,7 @@ afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('overseas PayPal SANDBOX purchase for ordinary members', () => {
   it('opens the PayPal dialog for an ordinary member inside the server scope', async () => {
-    const purchase = await renderPresenter({ payPalOverseasSandbox: true });
+    const purchase = await renderPresenter({ payPalSandboxActorId: MEMBER, payPalSandboxOnly: true });
     expect(purchase).toBeEnabled();
     fireEvent.click(purchase);
     expect(await screen.findByRole('dialog', { name: 'PayPal' })).toBeInTheDocument();
@@ -69,11 +69,11 @@ describe('overseas PayPal SANDBOX purchase for ordinary members', () => {
     ['a blank policy', 'NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION', '  '],
   ])('keeps the ordinary purchase closed with %s', async (_label, key, value) => {
     vi.stubEnv(key, value);
-    expect(await renderPresenter({ payPalOverseasSandbox: true })).toBeDisabled();
+    expect(await renderPresenter({ payPalSandboxActorId: MEMBER, payPalSandboxOnly: true })).toBeDisabled();
   });
 
   it('keeps the review account out of PayPal inside the scope', async () => {
-    expect(await renderPresenter({ payPalOverseasSandbox: true, reviewerId: MEMBER })).toBeDisabled();
+    expect(await renderPresenter({ payPalSandboxActorId: MEMBER, payPalSandboxOnly: true, reviewerId: MEMBER })).toBeDisabled();
   });
 
   it('keeps administrator purchase unchanged outside the scope', async () => {
@@ -84,11 +84,11 @@ describe('overseas PayPal SANDBOX purchase for ordinary members', () => {
     expect(await screen.findByRole('dialog', { name: 'PayPal' })).toBeInTheDocument();
   });
 
-  it('asks a signed-out visitor to log in instead of opening checkout', async () => {
-    mocks.auth.user = null; mocks.auth.userProfile = null;
-    const purchase = await renderPresenter({ payPalOverseasSandbox: true });
-    fireEvent.click(purchase);
-    await waitFor(() => expect(mocks.showLoginRequired).toHaveBeenCalledTimes(1));
+  it.each([null, '22222222-2222-4222-8222-222222222222'])('ignores stale server props for session %s', async (id) => {
+    mocks.auth.user = id ? { id } : null;
+    mocks.auth.userProfile = id ? { is_admin: true, is_super_admin: false } : null;
+    const purchase = await renderPresenter({ payPalSandboxActorId: MEMBER, payPalSandboxOnly: true });
+    expect(purchase).toBeDisabled();
     expect(screen.queryByRole('dialog', { name: 'PayPal' })).not.toBeInTheDocument();
   });
 });

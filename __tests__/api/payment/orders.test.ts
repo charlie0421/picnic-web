@@ -152,7 +152,7 @@ describe('POST /api/payment/orders', () => {
         VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
         VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
         NEXT_PUBLIC_SUPABASE_URL: isolated, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: isolated, SUPABASE_URL: isolated,
-        PAYPAL_OVERSEAS_SANDBOX_HOST: host,
+        PAYPAL_OVERSEAS_SANDBOX_HOST: host, PAYPAL_OVERSEAS_SANDBOX_USER_ID: mocks.user,
         PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
           bindingVersion: '1', bindingHash: 'b'.repeat(64), clientId: 'synthetic-sandbox-client' }),
         PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: 'Q7pPriv-synthetic-sandbox-secret' })) vi.stubEnv(key, value);
@@ -170,6 +170,12 @@ describe('POST /api/payment/orders', () => {
       const response = await scoped({ ...input, provider: 'paypal', billingCountry: 'kr' });
       expect(response.status).toBe(403); privateResponse(response);
       expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+    it('refuses a different signed-in user before creating an order', async () => {
+      vi.stubEnv('PAYPAL_OVERSEAS_SANDBOX_USER_ID', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+      const response = await scoped({ ...input, provider: 'paypal', billingCountry: 'US' });
+      expect(response.status).toBe(403);
       expect(mocks.fetch).not.toHaveBeenCalled();
     });
     it('sends non-KR billing to the DB allowlist with the same actor and input', async () => {

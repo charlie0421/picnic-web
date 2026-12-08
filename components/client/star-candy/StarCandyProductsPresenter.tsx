@@ -39,15 +39,17 @@ interface StarCandyProductsPresenterProps {
   error: string | null;
   className?: string;
   reviewerId?: string;
-  /** Server-only overseas PayPal SANDBOX scope for this request host. False by default and outside the scope. */
-  payPalOverseasSandbox?: boolean;
+  /** Authenticated actor approved by the server for this Sandbox request. */
+  payPalSandboxActorId?: string;
+  payPalSandboxOnly?: boolean;
 }
 
 export function StarCandyProductsPresenter({
   products,
   error,
   reviewerId,
-  payPalOverseasSandbox = false,
+  payPalSandboxActorId,
+  payPalSandboxOnly = false,
   className
 }: StarCandyProductsPresenterProps) {
   const { t, currentLanguage } = useLanguageStore();
@@ -61,13 +63,10 @@ export function StarCandyProductsPresenter({
   const [selectedMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>('paypal');
   const reviewOnly = Boolean(PORTONE_HOSTED_CHECKOUT_ENABLED && user && user.id === reviewerId);
-  // Inside the server-decided overseas SANDBOX scope an ordinary member may open PayPal checkout. A signed-out visitor
-  // gets the login prompt. The review account keeps its own window. The server routes and the DB decide again.
-  // The server already matched the public app to the pinned binding; the browser checks its own copy is present.
-  const payPalOverseasAllowed = Boolean(payPalOverseasSandbox && process.env.NEXT_PUBLIC_PAYPAL_ENV === 'sandbox'
-    && process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID && process.env.NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION?.trim()
-    && !reviewOnly && (!user || user.id !== reviewerId));
-  const payPalCheckoutAllowed = isAdmin || payPalOverseasAllowed;
+  const payPalOverseasAllowed = Boolean(payPalSandboxActorId && user?.id === payPalSandboxActorId
+    && process.env.NEXT_PUBLIC_PAYPAL_ENV === 'sandbox' && process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID
+    && process.env.NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION?.trim() && !reviewOnly && user.id !== reviewerId);
+  const payPalCheckoutAllowed = payPalOverseasAllowed || (!payPalSandboxOnly && isAdmin);
   const selectedPaymentMethod = reviewOnly ? 'portone' : hostedCheckoutAllowed ? selectedMethod : 'paypal';
   const dialogContext = useDialog();
   const showLoginRequired = dialogContext.showLoginRequired;
@@ -416,7 +415,7 @@ export function StarCandyProductsPresenter({
       {portOneTestAvailable && portOneSelection?.actor === user.id &&
         <PortOneTestCheckout key={user.id} userId={user.id} productId={portOneSelection.product} onClose={() => setPortOneSelection(null)} />}
       {user && payPalCheckoutAllowed && payPalProductId && (
-        <PayPalCheckout key={user.id} userId={user.id} productId={payPalProductId} overseasSandbox={payPalOverseasSandbox}
+        <PayPalCheckout key={user.id} userId={user.id} productId={payPalProductId} overseasSandbox={payPalOverseasAllowed}
           language={currentLanguage} t={t} onClose={closePayPalCheckout} />
       )}
 

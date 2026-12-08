@@ -14,7 +14,7 @@ import {
 } from './orchestrator';
 import { createRpcProviderEntryGate } from './provider-entry';
 import { createWebPaymentChargeRepository } from './repository';
-import { isPayPalOverseasSandboxOpen, matchesPinnedSandboxBinding, payPalSandboxChargeAuthority, payPalSandboxRequestHost,
+import { isPayPalOverseasSandboxOpen, isPayPalSandboxActor, matchesPinnedSandboxBinding, payPalSandboxChargeAuthority, payPalSandboxRequestHost,
   SandboxBindingRefused } from './sandbox-scope';
 import { createPayPalFetchTransport } from './transport';
 
@@ -141,6 +141,9 @@ export function createPayPalOrderHandler(action: Action) {
       // Already-submitted orders stay with the internal operator reconciliation, which this route does not change.
       if (action !== 'status' && isReviewAccount(actorUserId)) return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
       const sandboxOpen = isPayPalOverseasSandboxOpen(payPalSandboxRequestHost(request.headers, request.nextUrl.host));
+      if (action !== 'status' && sandboxOpen && !isPayPalSandboxActor(actorUserId)) {
+        return respond({ error: 'WEB_PAYMENT_NOT_AVAILABLE' }, 403);
+      }
       const deps = dependencies(sandboxOpen);
       if (action === 'provider-order' || action === 'capture' || (action === 'reconcile' && sandboxOpen)) {
         // A linked provider order can be returned without making a new DB claim.

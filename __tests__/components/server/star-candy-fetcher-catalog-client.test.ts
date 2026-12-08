@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 // The storefront uses the real catalog client (utils/supabase-server-client.ts), which reads SUPABASE_URL directly.
 // Only the request headers, the reviewer lookup and the presenter are fakes. Every value is synthetic, and global
 // fetch answers locally: no request leaves the process.
+const ACTOR = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const HOST = 'paypal-sandbox.preview.example.invalid';
 const DB = 'https://xbnqqoqgewyiyowfkiwd.supabase.co';
 const ANON_KEY = 'Q7pPriv-synthetic-anon-key';
@@ -14,10 +15,13 @@ vi.mock('next/headers', () => ({
   cookies: async () => { throw new Error('FIXTURE_NO_REQUEST_SCOPE'); },
 }));
 vi.mock('react', async original => ({ ...(await original<typeof import('react')>()), cache: (fn: unknown) => fn }));
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: ACTOR } }, error: null }) } }),
+}));
 vi.mock('@/lib/payment/portone-hosted/reviewer', () => ({ reviewerSession: async () => null }));
 vi.mock('@/components/client/star-candy/StarCandyProductsPresenter', () => ({ StarCandyProductsPresenter: () => null }));
 
-type Props = { products: unknown[]; error: string | null; payPalOverseasSandbox: boolean };
+type Props = { products: unknown[]; error: string | null; payPalSandboxActorId?: string };
 const PRODUCT = { id: 'STAR_100', product_type: 'consumable', star_candy: 100, web_price_usd: 1, web_price_krw: null };
 let fetcher: Mock<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>;
 
@@ -26,7 +30,7 @@ function stubScope(patch: Record<string, string | undefined> = {}) {
     PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
     VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
     NEXT_PUBLIC_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, SUPABASE_URL: DB, SUPABASE_ANON_KEY: ANON_KEY,
-    PAYPAL_OVERSEAS_SANDBOX_HOST: HOST,
+    PAYPAL_OVERSEAS_SANDBOX_HOST: HOST, PAYPAL_OVERSEAS_SANDBOX_USER_ID: ACTOR,
     PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
       bindingVersion: '1', bindingHash: 'b'.repeat(64), clientId: 'synthetic-sandbox-client' }),
     PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: SANDBOX_SECRET,
@@ -60,7 +64,7 @@ describe('storefront with the real catalog client', () => {
     const props = await render();
     expect(props.error).toBeNull();
     expect(props.products).toEqual([PRODUCT]);
-    expect(props.payPalOverseasSandbox).toBe(true);
+    expect(props.payPalSandboxActorId).toBe(ACTOR);
     expect(fetcher).toHaveBeenCalled();
     const target = fetcher.mock.calls[0][0];
     expect(String(target instanceof Request ? target.url : target).startsWith(DB + '/rest/v1/products')).toBe(true);
@@ -79,7 +83,7 @@ describe('storefront with the real catalog client', () => {
     expect(props.products).toEqual([]);
     expect(typeof props.error).toBe('string');
     expect(props.error).not.toBe('');
-    if (advertised !== null) expect(props.payPalOverseasSandbox).toBe(advertised);
+    if (advertised !== null) expect(props.payPalSandboxActorId).toBeUndefined();
     expect(fetcher).not.toHaveBeenCalled();
     // No raw error text, configuration name or secret reaches the product UI.
     const shown = JSON.stringify(props);

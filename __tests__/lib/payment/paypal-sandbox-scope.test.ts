@@ -8,6 +8,7 @@ import {
 } from '@/lib/payment/paypal-charge/sandbox-scope';
 
 // Every value is a synthetic fixture passed as an explicit env object. No case reads process.env.
+const ACCOUNT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const HOST = 'paypal-sandbox.preview.example.invalid';
 // The configured isolated SANDBOX project URL. Fetch is never called in this file.
 const DB = 'https://xbnqqoqgewyiyowfkiwd.supabase.co';
@@ -19,7 +20,7 @@ const BINDING = { provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'pa
 const env = (patch: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
   PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
   VERCEL_PROJECT_ID: PROJECT, PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: PROJECT, NEXT_PUBLIC_SUPABASE_URL: DB,
-  PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST,
+  PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST, PAYPAL_OVERSEAS_SANDBOX_USER_ID: ACCOUNT,
   PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify(BINDING), PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX_OVERSEAS__SANDBOX: SECRET,
   NEXT_PUBLIC_PAYPAL_ENV: 'sandbox', NEXT_PUBLIC_PAYPAL_CLIENT_ID: BINDING.clientId, NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION: 'policy-1',
   ...patch,
@@ -227,13 +228,13 @@ describe('pinned SANDBOX binding', () => {
   });
 
   it('passes a pinned binding and the closed outcomes unchanged', async () => {
-    await expect(overseasSandboxBindingSource(source(binding()), env()).getProviderBinding('u', 'o')).resolves.toEqual(binding());
-    await expect(overseasSandboxBindingSource(source({ kind: 'NOT_FOUND' }), env()).getProviderBinding('u', 'o'))
+    await expect(overseasSandboxBindingSource(source(binding()), env()).getProviderBinding(ACCOUNT, 'o')).resolves.toEqual(binding());
+    await expect(overseasSandboxBindingSource(source({ kind: 'NOT_FOUND' }), env()).getProviderBinding(ACCOUNT, 'o'))
       .resolves.toEqual({ kind: 'NOT_FOUND' });
   });
 
   it.each(REFUSED)('fails the binding read for %s', async (_label, patch) => {
-    await expect(overseasSandboxBindingSource(source(binding(patch)), env()).getProviderBinding('u', 'o'))
+    await expect(overseasSandboxBindingSource(source(binding(patch)), env()).getProviderBinding(ACCOUNT, 'o'))
       .rejects.toBeInstanceOf(SandboxBindingRefused);
   });
 

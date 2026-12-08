@@ -230,7 +230,7 @@ function stubSandboxScope(patch: Record<string, string | undefined> = {}) {
     // The isolated project URL. The service client is mocked, so no request reaches it.
     PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01', NEXT_PUBLIC_SUPABASE_URL: 'https://xbnqqoqgewyiyowfkiwd.supabase.co',
     PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: 'https://xbnqqoqgewyiyowfkiwd.supabase.co', SUPABASE_URL: 'https://xbnqqoqgewyiyowfkiwd.supabase.co',
-    PAYPAL_OVERSEAS_SANDBOX_HOST: SANDBOX_HOST,
+    PAYPAL_OVERSEAS_SANDBOX_HOST: SANDBOX_HOST, PAYPAL_OVERSEAS_SANDBOX_USER_ID: USER,
     PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
       bindingVersion: '1', bindingHash: SANDBOX_HASH, clientId: 'synthetic-sandbox-client' }),
     PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: SANDBOX_SECRET, ...patch,
@@ -256,6 +256,14 @@ describe('overseas PayPal SANDBOX scope on the charge routes', () => {
     // A new order: no provider context yet, so the orchestrator checks the binding after prepare.
     getChargeContext.mockResolvedValue({ kind: 'FOUND', context: { provider: 'PAYPAL', environment: 'SANDBOX', contextId: null } });
     getProviderBinding.mockResolvedValue(pinnedBinding());
+  });
+
+  it.each(['capture', 'provider-order', 'reconcile'] as const)('blocks %s for a different signed-in user', async path => {
+    stubSandboxScope({ PAYPAL_OVERSEAS_SANDBOX_USER_ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+    const response = await (await load[path]())(sandboxRequest(path, path === 'capture' ? { approvedProviderOrderId: PROVIDER_ORDER } : {}),
+      param());
+    expect(response.status).toBe(403);
+    expect(getChargeContext).not.toHaveBeenCalled();
   });
 
   it.each(['capture', 'provider-order'] as const)('lets an ordinary owner continue %s inside the scope with the pinned resolver', async path => {

@@ -4,6 +4,7 @@ import { closedPayPalCredentialResolver } from '@/lib/payment/paypal-charge/orch
 
 // The internal reconciliation job uses the same fail-closed resolver as the browser routes, with the same Host rule
 // and the same Git branch identity. Every value is a synthetic fixture; no network call is made.
+const ACCOUNT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const HOST = 'paypal-sandbox.preview.example.invalid';
 const HASH = 'b'.repeat(64);
 const SECRET = 'Q7pPriv-synthetic-sandbox-secret';
@@ -18,7 +19,7 @@ function stubScope(patch: Record<string, string | undefined> = {}) {
     NEXT_PUBLIC_SUPABASE_URL: DB, SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: 'Q7pPriv-synthetic-service-key',
     PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
     VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
-    PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST,
+    PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: DB, PAYPAL_OVERSEAS_SANDBOX_HOST: HOST, PAYPAL_OVERSEAS_SANDBOX_USER_ID: ACCOUNT,
     PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
       bindingVersion: '1', bindingHash: HASH, clientId: 'synthetic-sandbox-client' }),
     PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: SECRET, INTERNAL_PAYMENT_RECONCILIATION_SECRET: JOB_SECRET, ...patch,
