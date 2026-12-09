@@ -9,10 +9,6 @@ vi.mock('framer-motion', () => ({ motion: {
 } }));
 const legacy = vi.hoisted(() => ({ requestPaymentAuto: vi.fn(), verifyPayment: vi.fn() }));
 vi.mock('@/lib/payment/portone', () => ({ portOneService: legacy }));
-const paypal = vi.hoisted(() => ({ initialize: vi.fn(async () => true),
-  createOrder: vi.fn(async () => 'paypal-order'), getPayPal: vi.fn(() => ({ Buttons: vi.fn() })),
-  captureOrder: vi.fn(async () => ({ success: false })) }));
-vi.mock('@/lib/payment/paypal', () => ({ payPalService: paypal }));
 vi.mock('@/utils/ip-detection', async importOriginal => ({
   ...(await importOriginal<typeof import('@/utils/ip-detection')>()), detectUserLocation: vi.fn(async () => KOREA) }));
 
@@ -23,7 +19,7 @@ function hookParams(selectedPaymentMethod: 'portone' | 'paypal') {
     showLoginRequired: vi.fn() as any, t: (key: string) => key, ensureActiveMembership: async () => false };
 }
 beforeEach(() => { vi.clearAllMocks(); vi.resetModules(); });
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => vi.unstubAllEnvs());
 
 describe('star-candy PortOne entry with hosted checkout enabled', () => {
   beforeEach(() => vi.stubEnv('NEXT_PUBLIC_PORTONE_HOSTED_CHECKOUT_ENABLED', 'true'));
@@ -41,36 +37,27 @@ describe('star-candy PortOne entry with hosted checkout enabled', () => {
     expect(result.current.getCurrentCurrency()).toBe('KRW');
     await act(async () => { await result.current.handlePurchase(product); });
     expect(result.current.portOneHostedProductId).toBe('STAR_100');
-    expect(paypal.createOrder).not.toHaveBeenCalled();
+    expect(result.current.payPalProductId).toBeNull();
     expect(legacy.requestPaymentAuto).not.toHaveBeenCalled(); expect(legacy.verifyPayment).not.toHaveBeenCalled();
     act(() => result.current.closePortOneHostedCheckout());
     expect(result.current.portOneHostedProductId).toBeNull();
   });
-  it('uses the existing PayPal order, popup and capture for a PayPal selection', async () => {
-    vi.useFakeTimers();
-    const popup = { closed: false, close: vi.fn() };
-    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  it('keeps PayPal for a PayPal selection', async () => {
     const { usePaymentHandlers } = await import('@/components/client/star-candy/usePaymentHandlers');
     const { result } = renderHook(() => usePaymentHandlers(hookParams('paypal')));
     await act(async () => { await result.current.handlePurchase(product); });
-    expect(paypal.createOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ productId: 'STAR_100', amount: 1 }));
-    expect(open).toHaveBeenCalledWith(expect.stringContaining('/checkoutnow?token=paypal-order'), 'paypal_checkout', expect.any(String));
-    popup.closed = true;
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(paypal.captureOrder).toHaveBeenCalledExactlyOnceWith('paypal-order');
+    expect(result.current.payPalProductId).toBe('STAR_100');
     expect(result.current.portOneHostedProductId).toBeNull();
   });
 });
 
 describe('star-candy PortOne entry by default', () => {
-  it('keeps the ordinary PayPal flow while the hosted flag is unset', async () => {
-    vi.useFakeTimers();
-    vi.spyOn(window, 'open').mockReturnValue(null);
+  it('keeps PortOne hidden and never starts any PortOne flow while the hosted flag is unset', async () => {
     const { usePaymentHandlers } = await import('@/components/client/star-candy/usePaymentHandlers');
     const { result } = renderHook(() => usePaymentHandlers(hookParams('portone')));
     await act(async () => { await result.current.handlePurchase(product); });
     expect(result.current.portOneHostedProductId).toBeNull();
-    expect(paypal.createOrder).toHaveBeenCalledTimes(1);
+    expect(result.current.payPalProductId).toBe('STAR_100');
     expect(legacy.requestPaymentAuto).not.toHaveBeenCalled();
   });
 });

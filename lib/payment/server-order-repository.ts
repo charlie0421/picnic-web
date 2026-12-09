@@ -4,13 +4,18 @@ import type { Database, Json } from '@/types/supabase';
 import type { LogEventCode } from '@/utils/log-event-codes';
 import { mapServerOrder, type ServerOrderDto, type ServerOrderRequest } from './server-order';
 
-// Only this new RPC is added to the generated schema at the server boundary.
+// Order RPCs are declared locally at the service boundary.
+type OrderArgs = { p_actor_user_id: string; p_product_id: string; p_billing_country: string;
+  p_request_id: string; p_accepted_policy_version: string };
 type OrderDatabase = Omit<Database, 'public'> & {
   public: Omit<Database['public'], 'Functions'> & {
     Functions: Database['public']['Functions'] & {
       create_web_payment_order: {
-        Args: { p_actor_user_id: string; p_product_id: string; p_provider: string;
-          p_billing_country: string; p_request_id: string; p_accepted_policy_version: string };
+        Args: OrderArgs & { p_provider: string };
+        Returns: Json;
+      };
+      create_web_paypal_live_order: {
+        Args: OrderArgs & { p_binding_hash: string };
         Returns: Json;
       };
     };
@@ -57,10 +62,11 @@ function rpcError(error: { code?: string; message?: string }): ServerOrderError 
 
 export async function createServerOrder(
   input: ServerOrderRequest & { actorUserId: string },
+  live?: { bindingHash: string },
 ): Promise<ServerOrderDto> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new ServerOrderError('CONFIG');
+  if (!url || !key || (live && input.provider !== 'paypal')) throw new ServerOrderError('CONFIG');
   let client;
   try {
     // No user session, cookies or Authorization header enters the service client.
@@ -73,16 +79,22 @@ export async function createServerOrder(
   }
   let response;
   try {
-    response = await client.rpc('create_web_payment_order', {
-      p_actor_user_id: input.actorUserId, p_product_id: input.productId, p_provider: input.provider.toUpperCase(),
+    const args = {
+      p_actor_user_id: input.actorUserId, p_product_id: input.productId,
       p_billing_country: input.billingCountry, p_request_id: input.requestId,
       p_accepted_policy_version: input.acceptedPolicyVersion,
-    }).abortSignal(AbortSignal.timeout(10_000));
+    };
+    const signal = AbortSignal.timeout(10_000);
+    response = live
+      ? await client.rpc('create_web_paypal_live_order', { ...args, p_binding_hash: live.bindingHash }).retry(false).abortSignal(signal)
+      : await client.rpc('create_web_payment_order', { ...args, p_provider: input.provider.toUpperCase() }).abortSignal(signal);
   } catch {
     throw new ServerOrderError('RPC');
   }
   if (response.error) throw rpcError(response.error);
   const dto = mapServerOrder(response.data, input);
-  if (!dto) throw new ServerOrderError('RESPONSE');
+  if (!dto || (input.provider === 'paypal' && dto.quote.environment !== (live ? 'LIVE' : 'SANDBOX'))) {
+    throw new ServerOrderError('RESPONSE');
+  }
   return dto;
 }

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { AuthRetryableFetchError, AuthSessionMissingError } from '@supabase/supabase-js';
+import { paypalLiveBindingHash, stubPayPalLiveEnvironment } from '../../helpers/paypal-live-fixture';
 
 const mocks = vi.hoisted(() => ({ user: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', authError: null as unknown,
   authThrow: false, hosted: true, fetch: vi.fn(), logs: vi.fn(), warns: vi.fn(), getUser: vi.fn(), profile: vi.fn() }));
@@ -127,10 +128,131 @@ describe('POST /api/payment/orders', () => {
     expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
-  it('does not accept PayPal through the PortOne order endpoint', async () => {
+  it('creates a PayPal order without consulting PortOne trial eligibility', async () => {
+    mocks.hosted = false;
+    const result = rpcData();
+    Object.assign(result.quote, { provider: 'PAYPAL', billing_country: 'US', currency: 'USD', environment: 'SANDBOX' });
+    data = result;
     const response = await request(JSON.stringify({ ...input, provider: 'paypal', billingCountry: 'US' }));
-    expect(response.status).toBe(400);
-    expect(mocks.getUser).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(mocks.profile).not.toHaveBeenCalled();
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).p_provider).toBe('PAYPAL');
+  });
+  describe('overseas PayPal LIVE order entry', () => {
+    const liveInput = { ...input, provider: 'paypal', billingCountry: 'US' };
+    it('uses the dedicated RPC with the verified actor and the pinned binding hash', async () => {
+      stubPayPalLiveEnvironment(mocks.user);
+      const result = rpcData();
+      Object.assign(result.quote, { provider: 'PAYPAL', billing_country: 'US', currency: 'USD', environment: 'LIVE' });
+      mocks.fetch.mockImplementation(async () => Response.json(result));
+      const response = await request(JSON.stringify(liveInput), { host: 'www.picnic.fan', 'x-forwarded-proto': 'https' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ quote: { environment: 'LIVE', provider: 'paypal' } });
+      const [[target, init]] = mocks.fetch.mock.calls;
+      expect(String(target)).toBe('https://xtijtefcycoeqludlngc.supabase.co/rest/v1/rpc/create_web_paypal_live_order');
+      expect(JSON.parse(init.body)).toEqual({ p_actor_user_id: mocks.user, p_product_id: 'STAR100', p_billing_country: 'US',
+        p_request_id: liveInput.requestId, p_accepted_policy_version: 'policy-v1', p_binding_hash: paypalLiveBindingHash });
+    });
+
+    it.each([
+      [{ PAYPAL_OVERSEAS_LIVE_ENABLED: undefined }, 'www.picnic.fan', 'US'],
+      [{ NEXT_PUBLIC_PAYPAL_CLIENT_ID: 'different-app' }, 'www.picnic.fan', 'US'],
+      [{ PAYPAL_OVERSEAS_LIVE_USER_ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }, 'www.picnic.fan', 'US'],
+      [{}, 'picnic.fan', 'US'],
+      [{}, 'www.picnic.fan', 'KR'],
+    ] as const)('refuses an ineligible request before any order RPC (%j, %s, %s)', async (env, host, billingCountry) => {
+      stubPayPalLiveEnvironment(mocks.user, env);
+      const response = await request(JSON.stringify({ ...liveInput, billingCountry }), { host });
+      expect(response.status).toBe(403);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+  });
+  describe('overseas PayPal SANDBOX scope', () => {
+    const host = 'paypal-sandbox.preview.example.invalid';
+    // The Host header follows the URL unless a case overrides it.
+    function scoped(body: object, origin = 'https://' + host, extra: Record<string, string> = {}) {
+      const init: RequestInit & { duplex?: 'half' } = { method: 'POST', duplex: 'half', body: JSON.stringify(body),
+        headers: { origin, host: new URL(origin).host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...extra } };
+      return POST(new NextRequest(origin + '/api/payment/orders', init));
+    }
+    const isolated = 'https://xbnqqoqgewyiyowfkiwd.supabase.co';
+    beforeEach(() => {
+      // Synthetic fixtures. The isolated project URL is configuration; the stubbed fetch answers it, so no request leaves.
+      for (const [key, value] of Object.entries({ PAYPAL_OVERSEAS_SANDBOX_ENABLED: 'true', VERCEL_ENV: 'preview',
+        VERCEL_GIT_COMMIT_REF: 'fix/web-payment-h1-pg15',
+        VERCEL_PROJECT_ID: 'prj_SyntheticProject01', PAYPAL_OVERSEAS_SANDBOX_VERCEL_PROJECT_ID: 'prj_SyntheticProject01',
+        NEXT_PUBLIC_SUPABASE_URL: isolated, PAYPAL_OVERSEAS_SANDBOX_SUPABASE_URL: isolated, SUPABASE_URL: isolated,
+        PAYPAL_OVERSEAS_SANDBOX_HOST: host, PAYPAL_OVERSEAS_SANDBOX_USER_ID: mocks.user,
+        PAYPAL_SANDBOX_CREDENTIAL_BINDING: JSON.stringify({ provider: 'PAYPAL', environment: 'SANDBOX', credentialRef: 'paypal.sandbox',
+          bindingVersion: '1', bindingHash: 'b'.repeat(64), clientId: 'synthetic-sandbox-client' }),
+        PAYPAL_CHARGE_SECRET__PAYPAL_SANDBOX__SANDBOX: 'Q7pPriv-synthetic-sandbox-secret' })) vi.stubEnv(key, value);
+      mocks.fetch.mockImplementation(async (target: string, init: RequestInit) => {
+        if (String(target) !== isolated + '/rest/v1/rpc/create_web_payment_order' || init.method !== 'POST') {
+          throw Error('Unexpected provider, wallet or table operation');
+        }
+        return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+      });
+      const result = rpcData();
+      Object.assign(result.quote, { provider: 'PAYPAL', billing_country: 'US', currency: 'USD', environment: 'SANDBOX' });
+      data = result;
+    });
+    it('refuses KR billing inside the scope before the order RPC', async () => {
+      const response = await scoped({ ...input, provider: 'paypal', billingCountry: 'kr' });
+      expect(response.status).toBe(403); privateResponse(response);
+      expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+    it('refuses a different signed-in user before creating an order', async () => {
+      vi.stubEnv('PAYPAL_OVERSEAS_SANDBOX_USER_ID', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+      const response = await scoped({ ...input, provider: 'paypal', billingCountry: 'US' });
+      expect(response.status).toBe(403);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+    it('sends non-KR billing to the DB allowlist with the same actor and input', async () => {
+      const response = await scoped({ ...input, provider: 'paypal', billingCountry: 'US' });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toMatchObject({ p_actor_user_id: mocks.user, p_provider: 'PAYPAL',
+        p_billing_country: 'US' });
+    });
+    it.each([
+      ['a Host header that differs from the URL', { host: 'www.picnic.fan' }],
+      ['a forwarded host that differs', { 'x-forwarded-host': 'www.picnic.fan' }],
+      ['two Host values', { host: host + ', www.picnic.fan' }],
+    ])('treats %s as outside the scope and leaves KR orders to the DB', async (_label, extra) => {
+      const result = rpcData();
+      Object.assign(result.quote, { provider: 'PAYPAL', billing_country: 'KR', currency: 'USD', environment: 'SANDBOX' });
+      data = result;
+      expect((await scoped({ ...input, provider: 'paypal', billingCountry: 'KR' }, undefined, extra)).status).toBe(200);
+      expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    });
+    it.each([
+      ['a production deployment', { VERCEL_ENV: 'production' }],
+      ['another Git branch', { VERCEL_GIT_COMMIT_REF: 'main' }],
+    ])('leaves KR orders to the DB outside the scope (%s), as before', async (_label, patch: Record<string, string>) => {
+      for (const [key, value] of Object.entries(patch)) vi.stubEnv(key, value);
+      if (patch.NEXT_PUBLIC_SUPABASE_URL) {
+        mocks.fetch.mockImplementation(async (target: string) => {
+          if (String(target) !== patch.NEXT_PUBLIC_SUPABASE_URL + '/rest/v1/rpc/create_web_payment_order') throw Error('Unexpected operation');
+          return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+        });
+      }
+      const result = rpcData();
+      Object.assign(result.quote, { provider: 'PAYPAL', billing_country: 'KR', currency: 'USD', environment: 'SANDBOX' });
+      data = result;
+      expect((await scoped({ ...input, provider: 'paypal', billingCountry: 'KR' })).status).toBe(200);
+      expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    });
+    it('does not let the sandbox host create PayPal orders against the production custom domain', async () => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://api.picnic.fan');
+      const response = await scoped({ ...input, provider: 'paypal', billingCountry: 'US' });
+      expect(response.status).toBe(403);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+  });
+  it.each(['paypal', 'portone'])('keeps the review-window account out of %s orders', async provider => {
+    vi.stubEnv('PORTONE_REVIEWER_USER_ID', mocks.user!);
+    const response = await request(JSON.stringify({ ...input, provider }));
+    expect(response.status).toBe(403);
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
   it('keeps order creation closed even for admins while the hosted flag is off', async () => {
