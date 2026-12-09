@@ -1,12 +1,25 @@
 'use server';
 
+import { headers } from 'next/headers';
+import { canStartPayPalLiveCheckout, isPayPalLiveActor, payPalLiveRequestHost, readPayPalLiveScope } from '@/lib/payment/paypal-charge/live-scope';
 import { reviewerSession } from '@/lib/payment/portone-hosted/reviewer';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { Products } from '@/types/interfaces';
 import createClient from '@/utils/supabase-server-client';
 import { StarCandyProductsPresenter } from '@/components/client/star-candy/StarCandyProductsPresenter';
 
 interface StarCandyProductsFetcherProps {
   className?: string;
+}
+
+async function payPalLiveStorefront() {
+  const scope = readPayPalLiveScope(payPalLiveRequestHost(await headers()));
+  if (!scope) return undefined;
+  const session = await createSupabaseServerClient();
+  const { data: { user }, error } = await session.auth.getUser();
+  if (error || !user || !isPayPalLiveActor(scope, user)) return undefined;
+  const canStart = await canStartPayPalLiveCheckout(scope, session, user).catch(() => false);
+  return { actorUserId: scope.actorUserId, checkout: canStart ? scope.checkout : null };
 }
 
 export default async function StarCandyProductsFetcherServer({ className }: StarCandyProductsFetcherProps) {
@@ -48,12 +61,14 @@ export default async function StarCandyProductsFetcherServer({ className }: Star
 
   // A reviewer lookup failure closes the review window without disabling the normal storefront.
   const reviewer = await reviewerSession().catch(() => null);
+  const payPalLive = await payPalLiveStorefront().catch(() => undefined);
   return (
     <StarCandyProductsPresenter
       reviewerId={reviewer?.id}
+      payPalLive={payPalLive}
       products={products}
       error={error}
       className={className}
     />
   );
-} 
+}

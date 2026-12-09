@@ -27,6 +27,7 @@ interface UsePaymentHandlersParams {
   showLoginRequired: ShowLoginRequired;
   t: (key: string) => string;
   ensureActiveMembership: () => Promise<boolean>;
+  payPalLiveAllowed?: boolean;
 }
 
 export function usePaymentHandlers({
@@ -38,6 +39,7 @@ export function usePaymentHandlers({
   showLoginRequired,
   t,
   ensureActiveMembership,
+  payPalLiveAllowed = false,
   selectedPaymentMethod: requestedPaymentMethod,
 }: UsePaymentHandlersParams) {
   const selectedPaymentMethod = resolvePaymentMethod(requestedPaymentMethod);
@@ -48,6 +50,10 @@ export function usePaymentHandlers({
   const [portOneSelection, setPortOneSelection] = useState<{ actor: string; product: string } | null>(null);
   const portOneHostedProductId = user && portOneSelection?.actor === user.id ? portOneSelection.product : null;
   const closePortOneHostedCheckout = useCallback(() => setPortOneSelection(null), []);
+  const [payPalLiveSelection, setPayPalLiveSelection] = useState<{ actor: string; product: string } | null>(null);
+  const payPalLiveProductId = payPalLiveAllowed && selectedPaymentMethod === 'paypal' && user?.id === payPalLiveSelection?.actor
+    ? payPalLiveSelection?.product ?? null : null;
+  const closePayPalLiveCheckout = useCallback(() => setPayPalLiveSelection(null), []);
 
   const handlePayPalPayment = useCallback(async (product: Products) => {
     try {
@@ -163,6 +169,8 @@ export function usePaymentHandlers({
     try {
       if (selectedPaymentMethod === 'portone') {
         setPortOneSelection({ actor: user.id, product: product.id });
+      } else if (payPalLiveAllowed && selectedPaymentMethod === 'paypal') {
+        setPayPalLiveSelection({ actor: user.id, product: product.id });
       } else {
         await handlePayPalPayment(product);
       }
@@ -172,7 +180,7 @@ export function usePaymentHandlers({
     } finally {
       setProcessingProductId(null);
     }
-  }, [user, effectiveProcessingProductId, selectedPaymentMethod, handlePayPalPayment, pathname, currentLanguage, router, showLoginRequired, t, ensureActiveMembership]);
+  }, [user, effectiveProcessingProductId, selectedPaymentMethod, payPalLiveAllowed, handlePayPalPayment, pathname, currentLanguage, router, showLoginRequired, t, ensureActiveMembership]);
 
   const handlePaymentMethodChange = useCallback((method: PaymentMethod) => {
     // This is intentionally not exposed via state setter — the parent manages selectedPaymentMethod
@@ -196,5 +204,7 @@ export function usePaymentHandlers({
     processingProductId: internalProcessingProductId,
     portOneHostedProductId,
     closePortOneHostedCheckout,
+    payPalLiveProductId,
+    closePayPalLiveCheckout,
   };
 }

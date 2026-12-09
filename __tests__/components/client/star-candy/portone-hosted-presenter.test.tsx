@@ -5,9 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 // Real presenter, selector, handlers, hosted checkout and browser library. Only the network, auth, SDK and layout chrome are fakes.
 const ORDER = '22222222-2222-4222-8222-222222222222';
 const PAYMENT = 'web_33333333-3333-4333-8333-333333333333';
-const mocks = vi.hoisted(() => ({ auth: { user: null as null | { id: string }, userProfile: null as null | Record<string, boolean>,
+const mocks = vi.hoisted(() => ({ auth: { user: null as null | { id: string; is_anonymous?: boolean }, userProfile: null as null | Record<string, boolean>,
   isInitialized: true },
-  showLoginRequired: vi.fn(async () => false), withdrawn: vi.fn(async () => false), initialize: vi.fn(async () => true) }));
+  showLoginRequired: vi.fn(async () => false), withdrawn: vi.fn(async () => false), initialize: vi.fn(async () => true),
+  initializePayPal: vi.fn<() => Promise<boolean>>(), loadPayPalSdk: vi.fn() }));
 vi.mock('@/stores/languageStore', () => ({ useLanguageStore: () => ({ t: (key: string) => key, currentLanguage: 'ko' }) }));
 vi.mock('@/lib/supabase/auth-provider', () => ({ useAuth: () => ({ ...mocks.auth, loadUserProfile: vi.fn() }) }));
 vi.mock('@/components/ui/Dialog', () => {
@@ -28,6 +29,8 @@ vi.mock('framer-motion', () => ({ motion: {
   div: ({ children, initial: _i, animate: _a, transition: _r, ...props }: any) => <div {...props}>{children}</div>,
 } }));
 vi.mock('@/lib/payment/portone', () => ({ portOneService: { initialize: mocks.initialize, requestPaymentAuto: vi.fn(), verifyPayment: vi.fn() } }));
+vi.mock('@/lib/payment/paypal', () => ({ payPalService: { initialize: mocks.initializePayPal } }));
+vi.mock('@paypal/paypal-js', () => ({ loadScript: mocks.loadPayPalSdk }));
 // The real location detection runs (Korean browser language). A mocked ip-detection with importOriginal would keep
 // the first test's availability flags across vi.resetModules, because mocked modules stay cached.
 
@@ -41,7 +44,7 @@ const sdk = { storeId: 'store-live', channelKey: 'channel-key-live', paymentId: 
   payMethod: 'CARD', easyPayProvider: null, buyer: 'NONE', productType: 'DIGITAL', virtualAccountValidHours: null, giftCertificateType: null,
   isTestChannel: true };
 type Routes = { order?: () => Response; checkout?: () => Response; confirm?: () => Response | Promise<Response>; lookup?: () => Response;
-  status?: () => Response; wallet?: () => Response };
+  status?: () => Response; wallet?: () => Response; paypalQuote?: () => Response };
 function server(routes: Routes = {}) {
   const calls: { url: string; method?: string; body: any }[] = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -49,6 +52,7 @@ function server(routes: Routes = {}) {
     if (!url.startsWith('/api/')) return json({ error: 'NOT_FOUND' }, 404);
     calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (url === '/api/user/wallet' && routes.wallet) return routes.wallet();
+    if (url === '/api/payment/paypal/live/orders' && routes.paypalQuote) return routes.paypalQuote();
     if (url === '/api/payment/orders') return (routes.order ?? (() => json({ contractVersion: 'web-payment-order.v1', orderId: ORDER,
       quoteId: ORDER, replayed: false, quote: { productId: 'STAR_100', productName: 'Star 100', provider: 'portone', environment: 'TEST',
         billingCountry: 'KR', amountMinor: '1000', currency: 'KRW', acceptedPolicyVersion: 'policy-1', expiresAt: future() } })))();
@@ -107,7 +111,8 @@ describe('star-candy PortOne administrator trial', () => {
       totalAmount:1000, orderName:'Star 100' });
     const sdkRequest = vi.fn().mockResolvedValue({ paymentToken:'must-not-confirm', txId:'tx' });
     window.PortOne = { requestPayment: sdkRequest };
-    render(<StarCandyProductsPresenter products={products} error={null} reviewerId={mocks.auth.user!.id} />);
+    render(<StarCandyProductsPresenter products={products} error={null} reviewerId={mocks.auth.user!.id}
+      payPalLive={{ actorUserId: mocks.auth.user!.id, checkout: { clientId: 'fixture-live-client', policyVersion: 'policy-1' } }} />);
     fireEvent.click(screen.getByRole('button', { name:'star_candy_purchase' }));
     const consent = await screen.findByRole('dialog');
     expect(within(consent).getByText(/자동 만료된 보너스는 사용량에 포함하지 않습니다/)).toBeVisible();
@@ -118,6 +123,52 @@ describe('star-candy PortOne administrator trial', () => {
     expect(sdkRequest.mock.calls[0][0]).toMatchObject({ payMethod:'CARD', currency:'KRW', totalAmount:1000,
       redirectUrl:window.location.origin + '/portone-return.html?lang=ko' });
     expect(calls).toEqual([]);
+    expect(screen.queryByRole('dialog', { name: 'PayPal' })).toBeNull();
+    expect(mocks.initializePayPal).not.toHaveBeenCalled();
+  });
+
+  it('opens the LIVE checkout for the ordinary configured actor and blocks KR', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PAYPAL_ENV', 'sandbox');
+    vi.stubEnv('NEXT_PUBLIC_PAYPAL_CLIENT_ID', 'fixture-legacy-client');
+    const calls = server({ paypalQuote: () => json({
+      contractVersion: 'web-payment-order.v1', orderId: ORDER,
+      quote: { productId: 'STAR_100', productName: 'Star 100', provider: 'paypal', environment: 'LIVE',
+        billingCountry: 'US', amountMinor: '100', currency: 'USD', acceptedPolicyVersion: 'policy-1', expiresAt: future() },
+    }) });
+    mocks.loadPayPalSdk.mockResolvedValue({ Buttons: () => ({ isEligible: () => true,
+      render: vi.fn(async () => undefined), close: vi.fn(async () => undefined) }) });
+    mocks.auth.user = { id: mocks.auth.user!.id, is_anonymous: false };
+    mocks.auth.userProfile = { is_admin: false };
+    const { StarCandyProductsPresenter } = await import('@/components/client/star-candy/StarCandyProductsPresenter');
+    render(<StarCandyProductsPresenter products={products} error={null}
+      payPalLive={{ actorUserId: mocks.auth.user.id, checkout: { clientId: 'fixture-live-client', policyVersion: 'policy-1' } }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'star_candy_purchase' }));
+    const checkout = within(await screen.findByRole('dialog', { name: 'PayPal' }));
+    fireEvent.change(checkout.getByRole('textbox'), { target: { value: 'KR' } });
+    fireEvent.click(checkout.getByRole('checkbox'));
+    expect(checkout.getByRole('button', { name: 'confirm_payment' })).toBeDisabled();
+    expect(calls).toEqual([]);
+    fireEvent.change(checkout.getByRole('textbox'), { target: { value: 'US' } });
+    expect(checkout.getByRole('button', { name: 'confirm_payment' })).toBeEnabled();
+    fireEvent.click(checkout.getByRole('button', { name: 'confirm_payment' }));
+    await waitFor(() => expect(mocks.loadPayPalSdk).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      clientId: 'fixture-live-client', environment: 'production', currency: 'USD', enableFunding: 'paypal',
+    })));
+    expect(calls.map(call => call.url)).toEqual(['/api/payment/paypal/live/orders']);
+    expect(mocks.initializePayPal).not.toHaveBeenCalled();
+  });
+
+  it('uses the existing PayPal handler for an administrator outside the LIVE actor scope', async () => {
+    server();
+    const restoreAlert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
+    mocks.initializePayPal.mockResolvedValue(false);
+    try {
+      fireEvent.click(await renderPresenter());
+      await waitFor(() => expect(mocks.initializePayPal).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('dialog', { name: 'PayPal' })).toBeNull();
+    } finally {
+      restoreAlert.mockRestore();
+    }
   });
 
   it('keeps the button disabled and PortOne hidden by default', async () => {
