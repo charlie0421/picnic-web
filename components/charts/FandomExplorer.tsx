@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowUpRight, ChevronLeft, Globe2, Search, Radio, Users, CreditCard, Activity } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, Search, Radio, Users, CreditCard, Activity } from 'lucide-react';
 import {
     fandomDetailHref,
     fandomParams,
@@ -16,8 +16,6 @@ import type { ChartCell } from '@/lib/charts/contract';
 import type { ChartCopy } from '@/lib/charts/copy';
 import type { FandomCopy } from '@/lib/charts/fandom-copy';
 import { PREVIEW_SHOWCASE } from '@/lib/charts/preview-showcase';
-// Natural Earth 1:110m Admin 0 map units, public domain (naturalearthdata.com).
-import paths from '@/lib/charts/world-paths.json';
 import styles from './fandom.module.css';
 
 type Props = { locale: string; chart: ChartCopy; copy: FandomCopy; preview: boolean };
@@ -35,7 +33,7 @@ const groups: {
     },
     {
         title: 'adAudience',
-        keys: ['viewers', 'watch_seconds', 'avg_watch_seconds', 'ad_conversion_pct'],
+        keys: ['viewers'],
         icon: Radio,
     },
     { title: 'paidImpact', keys: ['buyers', 'repeat_pct', 'paid_units'], icon: CreditCard },
@@ -140,7 +138,7 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
         !v || v.status !== 'available' || v.value === null
             ? c[v?.status === 'suppressed' ? 'suppressed' : 'unavailable']
             : number.format(v.value) +
-              (k?.endsWith('_pct') ? '%' : k?.endsWith('seconds') ? ' ' + f.seconds : '');
+              (k?.endsWith('_pct') ? '%' : '');
     const metric = (key: FandomMetric) =>
         key === 'votes' || key === 'voters' || key === 'purchaser_voters' ? c[key] : f[key];
     const navigate = (changes: Record<string, string | null>) => {
@@ -161,9 +159,6 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
         );
     const subject = data?.subject;
     const dates = data?.series ?? [];
-    const geo = data?.ad_markets ?? [];
-    const geoValues = new Map(geo.map((m) => [m.country, m.viewers.value]));
-    const peak = Math.max(1, ...geo.map((m) => m.viewers.value ?? 0));
     return (
         <div className={styles.page}>
             <div className={styles.container}>
@@ -485,59 +480,6 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                                             )}
                                         </section>
                                     )}
-                                    <section className={styles.card}>
-                                        <h3>
-                                            <Globe2 />
-                                            {f.adsRegion}
-                                        </h3>
-                                        <svg
-                                            viewBox="0 0 360 145"
-                                            role="img"
-                                            aria-label={f.adsRegion}
-                                            className={styles.map}
-                                        >
-                                            {paths.map((p, i) => {
-                                                const v = geoValues.get(p.code);
-                                                return (
-                                                    <path
-                                                        key={i}
-                                                        d={p.shape}
-                                                        fill={
-                                                            v != null
-                                                                ? 'hsl(257,49%,' +
-                                                                  (78 - (40 * v) / peak) +
-                                                                  '%)'
-                                                                : '#e5e4ef'
-                                                        }
-                                                        stroke="#fff"
-                                                        strokeWidth=".3"
-                                                    />
-                                                );
-                                            })}
-                                        </svg>
-                                        {geo.length ? (
-                                            <dl className={styles.bars}>
-                                                {geo.map((m) => (
-                                                    <div key={m.country}>
-                                                        <dt>{market(m.country)}</dt>
-                                                        <dd>
-                                                            <i
-                                                                style={{
-                                                                    width:
-                                                                        ((m.viewers.value ?? 0) / peak) *
-                                                                            100 +
-                                                                        '%',
-                                                                }}
-                                                            />
-                                                            <span>{cell(m.viewers)}</span>
-                                                        </dd>
-                                                    </div>
-                                                ))}
-                                            </dl>
-                                        ) : (
-                                            <p>{c.unavailable}</p>
-                                        )}
-                                    </section>
                                     <section className={styles.card}>
                                         <h3>{f.repeatInterval}</h3>
                                         {data.repeat_intervals.length ? (

@@ -10,6 +10,16 @@ describe('artist report boundary', () => {
         expect(fandomParams(new URLSearchParams({ entity: 'group', id: '0' }))).toBeNull();
         expect(fandomParams(new URLSearchParams({ q: 'abcd', admin: 'true' }))).toBeNull();
     });
+    it('projects only completion counts from legacy advertising metrics', () => {
+        const count = {status: 'available', value: 3};
+        const report = parseFandomReport({status: 'ready', metrics: {
+            viewers: count, watch_seconds: count, avg_watch_seconds: count, ad_conversion_pct: count,
+        }});
+        expect(report.metrics.viewers).toEqual(count);
+        for (const key of ['watch_seconds', 'avg_watch_seconds', 'ad_conversion_pct']) {
+            expect(report.metrics).not.toHaveProperty(key);
+        }
+    });
     it('accepts the combined country of small markets and nothing similar', () => {
         const query = (country: string) => fandomParams(new URLSearchParams({ id: '1', entity: 'artist', country }));
         expect(query('OTHER')).not.toBeNull();

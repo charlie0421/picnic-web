@@ -39,6 +39,7 @@ const MODES = {
   '(business)/[lang]/charts/business/page.tsx': { kind: 'force-dynamic' },
   // ── app/[lang] ─────────────────────────────────────────────────────────────
   '[lang]/page.tsx': { kind: 'redirect' },
+  '[lang]/(auth)/review-login/page.tsx': { kind: 'force-dynamic' },
   '[lang]/(auth)/login/page.tsx': { kind: 'static-shell' },
   '[lang]/(auth)/login/error/page.tsx': { kind: 'static-shell' },
   '[lang]/(auth)/auth/auth-code-error/page.tsx': { kind: 'redirect' },

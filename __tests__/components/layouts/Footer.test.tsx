@@ -81,7 +81,7 @@ describe('Footer', () => {
       [
         '상호명: 주식회사 아이콘캐스팅 | 사업자등록번호: 715-88-02791 | 대표자명: 임범',
         '사업장주소지: 경기도 고양시 덕양구 고양대로 1415, 씨1213-1호(창조혁신캠퍼스성사)',
-        '전화번호: 070-8058-9950 | 통신판매업번호: 제2024-성남수정-0657호',
+        '전화번호: 070-8058-9950 | 통신판매업번호: 제 2026-고양덕양구-2936 호',
       ],
     ],
     [
@@ -89,7 +89,7 @@ describe('Footer', () => {
       [
         'Company: IconCasting Inc. | Business Registration No: 715-88-02791 | CEO: Beom Lim',
         'Address: C1213-1, 1415 Goyang-daero, Deogyang-gu, Goyang-si, Gyeonggi-do, Korea',
-        'Phone: 070-8058-9950 | E-commerce Registration No: 2024-Seongnam-Sujeong-0657',
+        'Phone: 070-8058-9950 | E-commerce Registration No: 2026-Goyang-Deogyang-gu-2936',
       ],
     ],
   ])('shows the registered business details in %s', (lang, lines) => {
