@@ -1,6 +1,7 @@
 'use server';
 
 import { headers } from 'next/headers';
+import { payPalLiveRequestHost, readPayPalLiveScope, usesPayPalProductionDatabase } from '@/lib/payment/paypal-charge/live-scope';
 import { isPayPalOverseasSandboxOpen, isPayPalOverseasStorefrontOpen, isPayPalSandboxActor, payPalSandboxRequestHost } from '@/lib/payment/paypal-charge/sandbox-scope';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { reviewerSession } from '@/lib/payment/portone-hosted/reviewer';
@@ -64,20 +65,29 @@ export default async function StarCandyProductsFetcherServer({ className }: Star
 
   // A reviewer lookup failure closes the review window without disabling the normal storefront.
   const reviewer = await reviewerSession().catch(() => null);
-  const host = await headers().then(list => payPalSandboxRequestHost(list)).catch(() => null);
+  const requestHeaders = await headers().catch(() => null);
+  const host = payPalSandboxRequestHost(requestHeaders);
   const payPalSandboxOnly = isPayPalOverseasSandboxOpen(host);
-  const payPalSandboxActorId = isPayPalOverseasStorefrontOpen(host) ? await createSupabaseServerClient()
+  const sandboxStorefront = isPayPalOverseasStorefrontOpen(host);
+  const payPalLiveOnly = usesPayPalProductionDatabase();
+  const live = payPalLiveOnly && requestHeaders ? readPayPalLiveScope(payPalLiveRequestHost(requestHeaders)) : null;
+  const user = sandboxStorefront || live?.checkout ? await createSupabaseServerClient()
     .then(session => session.auth.getUser())
-    .then(({ data, error }) => !error && data.user && isPayPalSandboxActor(data.user.id) ? data.user.id : undefined)
+    .then(({ data, error }) => error ? undefined : data.user)
     .catch(() => undefined) : undefined;
+  const payPalSandboxActorId = sandboxStorefront && user && isPayPalSandboxActor(user.id) ? user.id : undefined;
+  const payPalLiveCheckout = live?.checkout && user && user.is_anonymous !== true && user.id === live.actorUserId
+    ? { actorUserId: user.id, ...live.checkout } : undefined;
   return (
     <StarCandyProductsPresenter
       reviewerId={reviewer?.id}
       payPalSandboxActorId={payPalSandboxActorId}
       payPalSandboxOnly={payPalSandboxOnly}
+      payPalLiveOnly={payPalLiveOnly}
+      payPalLiveCheckout={payPalLiveCheckout}
       products={products}
       error={error}
       className={className}
     />
   );
-} 
+}

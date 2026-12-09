@@ -89,6 +89,50 @@ function restoredQuote(expiresAt: string) {
       amountMinor: '123', expiresAt } });
 }
 
+it('passes the server-selected app and production mode to the SDK only after receiving a LIVE non-KR quote', async () => {
+  const { PayPalCheckout } = await import('@/components/client/star-candy/PayPalCheckout');
+  const fetcher = vi.fn(async (_url: string) => {
+    const body = await restoredQuote(new Date(Date.now() + 60_000).toISOString()).json();
+    return Response.json({ ...body, quote: { ...body.quote, environment: 'LIVE' } });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<PayPalCheckout userId={ACTOR} productId="STAR_100" language="en" t={name => name} onClose={vi.fn()}
+    liveCheckout={{ clientId: 'server-live-client', policyVersion: 'policy-1' }} />);
+  fireEvent.change(screen.getByLabelText('Billing country (two letters)'), { target: { value: 'KR' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(screen.getByRole('button', { name: 'confirm_payment' })).toBeDisabled();
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Billing country (two letters)'), { target: { value: 'US' } });
+  fireEvent.click(screen.getByRole('button', { name: 'confirm_payment' }));
+  await waitFor(() => expect(sdk.loadScript).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    clientId: 'server-live-client', environment: 'production', currency: 'USD', intent: 'capture',
+  })));
+  expect(sessionStorage.getItem(key)).toBeNull();
+});
+
+it('reconciles a saved LIVE payment without loading any SDK or opening a new order', async () => {
+  const { PayPalCheckout } = await import('@/components/client/star-candy/PayPalCheckout');
+  sessionStorage.setItem('web-paypal-live-checkout-v1:' + ACTOR, JSON.stringify({ input, captureAttempted: true,
+    quote: { orderId: ORDER, environment: 'LIVE', productName: 'Prior LIVE quote', amountMinor: '123',
+      expiresAt: new Date(Date.now() - 60_000).toISOString() } }));
+  let reconciled = false;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/status')) return status(reconciled ? 'GRANTED' : 'INTAKE_PENDING');
+    if (!url.endsWith('/reconcile')) throw new Error('unexpected checkout call');
+    reconciled = true;
+    return Response.json({ contractVersion: 'web-payment-charge.v1', orderId: ORDER, state: 'INTAKE_PENDING', newOrderAllowed: false });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<PayPalCheckout userId={ACTOR} productId="STAR_100" language="en" t={name => name} onClose={vi.fn()} liveCheckout={null} />);
+  expect(screen.queryByRole('button', { name: 'confirm_payment' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'label_payment_status' }));
+  expect(await screen.findByText('payment_success')).toBeInTheDocument();
+  expect(sdk.loadScript).not.toHaveBeenCalled();
+  expect(fetcher.mock.calls.map(([url]) => url.replace(`/api/payment/orders/${ORDER}/paypal/`, ''))).toEqual([
+    'status', 'reconcile', 'status',
+  ]);
+});
+
 it.each(['STAR_100', 'STAR_200'])('allows new consent after an old quote request is refused for %s', async productId => {
   vi.stubEnv('NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION', 'policy-2');
   sessionStorage.setItem(key, JSON.stringify({ input }));

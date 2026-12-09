@@ -41,6 +41,7 @@ export type PayPalChargeBrowserDto = { contractVersion: 'web-payment-charge.v1';
   newOrderAllowed: false; providerOrderId?: string; paymentState?: ChargeContext['paymentState'];
   settlementState?: ChargeContext['settlementState']; reviewRequired?: boolean };
 type Input = { actorUserId: string; orderId: string };
+type BoundCredential = { binding: ProviderChargeBinding; credential: { clientId: string; clientSecret: string } };
 type Authorized = { binding: ProviderChargeBinding; accessToken: string };
 type UserReadKind = 'USER_CAPTURE' | 'USER_RECONCILE';
 
@@ -76,14 +77,14 @@ function now(d: Pick<PayPalChargeDeps, 'nowMs'>): number {
 function before(d: Pick<PayPalChargeDeps, 'nowMs'>, timestamp: string, margin = 0) {
   return now(d) < Date.parse(timestamp) - margin;
 }
-function recovery(c: ChargeContext) {
+export function hasPayPalSubmissionRecovery(c: ChargeContext) {
   return c.submissionIntentRecorded || c.paymentState === 'SUBMISSION_UNKNOWN' || c.providerCaptureId !== null || c.settlementState !== 'NOT_INTAKE';
 }
 function freshRefusal(d: Pick<PayPalChargeDeps, 'nowMs'>, c: ChargeContext): PayPalChargeOutcome | null {
   if (c.reviewRequired) return { kind: 'REVIEW_REQUIRED' };
   if (c.actorDeleted) return { kind: 'BLOCKED', reason: 'ACTOR_DELETED' };
   if (!before(d, c.quoteExpiresAt)) return { kind: 'BLOCKED', reason: 'QUOTE_EXPIRED' };
-  if (recovery(c)) return { kind: 'SUBMISSION_UNKNOWN' };
+  if (hasPayPalSubmissionRecovery(c)) return { kind: 'SUBMISSION_UNKNOWN' };
   return null;
 }
 
@@ -139,8 +140,8 @@ function validBinding(value: unknown, c: ChargeContext, contextId: string): valu
 }
 function credentialValue(value: unknown): value is string { return matches(value, /^[\x21-\x7e]{1,8192}$/); }
 
-async function authorize(d: PayPalChargeDeps, i: Input, c: ChargeContext, prepared?: PreparedProviderContext):
-  Promise<{ authorized: Authorized } | { outcome: PayPalChargeOutcome }> {
+async function loadBoundCredential(d: PayPalChargeDeps, i: Input, c: ChargeContext, prepared?: PreparedProviderContext):
+  Promise<{ bound: BoundCredential } | { outcome: PayPalChargeOutcome }> {
   const contextId = prepared?.contextId ?? c.contextId;
   if (!contextId || (c.contextId !== null && !c.verificationBindingPresent)) return { outcome: unavailable(d, 'BINDING', i.orderId) };
   if (!prepared) {
@@ -171,12 +172,23 @@ async function authorize(d: PayPalChargeDeps, i: Input, c: ChargeContext, prepar
   // Resolver output attests no hash. Only the returned client ID can be compared here.
   if (!credential || credential.clientId !== binding.expectedPayPalClientId || !credentialValue(credential.clientId)
     || !credentialValue(credential.clientSecret)) return { outcome: unavailable(d, 'CREDENTIAL', i.orderId) };
+  return { bound: { binding, credential } };
+}
+
+async function requestAuthorizedToken(d: PayPalChargeDeps, i: Input, { binding, credential }: BoundCredential):
+  Promise<{ authorized: Authorized } | { outcome: PayPalChargeOutcome }> {
   const tokenRead = runtimeRead(d); if (!tokenRead) return { outcome: { kind: 'IN_PROGRESS' } };
   let token;
   try { token = await d.transport.requestToken({ environment: binding.environment, credential, ...tokenRead }); }
   catch { return { outcome: unavailable(d, 'TOKEN', i.orderId) }; }
   if (!token || !credentialValue(token.accessToken)) return { outcome: unavailable(d, 'TOKEN', i.orderId) };
   return { authorized: { binding, accessToken: token.accessToken } };
+}
+
+async function authorize(d: PayPalChargeDeps, i: Input, c: ChargeContext):
+  Promise<{ authorized: Authorized } | { outcome: PayPalChargeOutcome }> {
+  const result = await loadBoundCredential(d, i, c);
+  return 'outcome' in result ? result : requestAuthorizedToken(d, i, result.bound);
 }
 
 function successful(result: PayPalHttpResult): result is Extract<PayPalHttpResult, { kind: 'RESPONSE' }> {
@@ -272,7 +284,7 @@ async function lookupOutcome(d: PayPalChargeDeps, i: Input, c: ChargeContext, a:
     log(d, 'OBSERVE', i.orderId); return { kind: 'REVIEW_REQUIRED' };
   }
   if (assessment.status === 'VOIDED') return { kind: 'ORDER_VOIDED' };
-  return { kind: assessment.status === 'COMPLETED' || recovery(c) ? 'SUBMISSION_UNKNOWN' : 'NOT_APPROVED' };
+  return { kind: assessment.status === 'COMPLETED' || hasPayPalSubmissionRecovery(c) ? 'SUBMISSION_UNKNOWN' : 'NOT_APPROVED' };
 }
 
 // CAPTURE_FAILED needs W's own ADVERSE request for exactly one actual DECLINED or FAILED capture with a
@@ -369,8 +381,9 @@ async function reconcileContext(d: PayPalChargeDeps, i: Input, c: ChargeContext,
 export async function ensurePayPalProviderOrder(d: PayPalChargeDeps, i: Input): Promise<PayPalChargeOutcome> {
   const loaded = await owner(d, i); if ('outcome' in loaded) return loaded.outcome;
   const c = loaded.context;
-  // READY reports an immutable identity, not live provider-order entry or capture authority.
-  if (c.providerOrderId) return { kind: 'PROVIDER_ORDER_READY', providerOrderId: c.providerOrderId, replayed: true };
+  if (c.providerOrderId && c.environment === 'SANDBOX') {
+    return { kind: 'PROVIDER_ORDER_READY', providerOrderId: c.providerOrderId, replayed: true };
+  }
   const refusal = freshRefusal(d, c); if (refusal) { log(d, 'PREPARE', i.orderId); return refusal; }
   if (c.contextId !== null && !c.verificationBindingPresent) return unavailable(d, 'BINDING', i.orderId);
   let prepared;
@@ -378,10 +391,13 @@ export async function ensurePayPalProviderOrder(d: PayPalChargeDeps, i: Input): 
   catch { return unavailable(d, 'PREPARE', i.orderId); }
   if (prepared.kind === 'REFUSED') { log(d, 'PREPARE', i.orderId); return { kind: 'BLOCKED', reason: prepared.code }; }
   if (!samePrepared(c, prepared)) return unavailable(d, 'PREPARE', i.orderId);
-  const auth = await authorize(d, i, c, prepared); if ('outcome' in auth) return auth.outcome;
+  const binding = await loadBoundCredential(d, i, c, prepared); if ('outcome' in binding) return binding.outcome;
+  const boundCredential = binding.bound;
+  let auth = c.environment === 'SANDBOX' ? await requestAuthorizedToken(d, i, boundCredential) : null;
+  if (auth && 'outcome' in auth) return auth.outcome;
   let decision: ProviderEntryDecision;
   try { decision = await d.entry.authorizeProviderEntry({ actorUserId: i.actorUserId, orderId: i.orderId,
-    contextId: prepared.contextId, createRequestKey: prepared.createRequestKey, bindingHash: auth.authorized.binding.bindingHash }); }
+    contextId: prepared.contextId, createRequestKey: prepared.createRequestKey, bindingHash: boundCredential.binding.bindingHash }); }
   catch { return unavailable(d, 'ENTRY', i.orderId); }
   if (decision.kind === 'BLOCKED') {
     log(d, 'ENTRY', i.orderId);
@@ -389,20 +405,24 @@ export async function ensurePayPalProviderOrder(d: PayPalChargeDeps, i: Input): 
   }
   if (decision.kind === 'ORDER_LINKED') {
     const refreshed = await owner({ repository: d.repository }, i);
-    if ('context' in refreshed && refreshed.context.contextId === prepared.contextId && refreshed.context.providerOrderId !== null) {
+    if ('context' in refreshed && refreshed.context.contextId === prepared.contextId && refreshed.context.providerOrderId !== null
+      && (c.environment === 'SANDBOX' || (refreshed.context.environment === 'LIVE' && refreshed.context.quoteHash === c.quoteHash
+        && (c.providerOrderId === null || refreshed.context.providerOrderId === c.providerOrderId)))) {
       return { kind: 'PROVIDER_ORDER_READY', providerOrderId: refreshed.context.providerOrderId, replayed: true };
     }
     return unavailable(d, 'ENTRY', i.orderId);
   }
-  if (decision.kind !== 'AUTHORIZED') return unavailable(d, 'ENTRY', i.orderId);
+  if (decision.kind !== 'AUTHORIZED' || c.providerOrderId !== null) return unavailable(d, 'ENTRY', i.orderId);
   const deadline = Date.parse(decision.entryNotAfter);
   if (decision.orderId !== i.orderId || decision.orderId !== c.orderId || decision.contextId !== prepared.contextId
     || decision.createRequestKey !== prepared.createRequestKey || decision.quoteHash !== c.quoteHash
-    || decision.bindingHash !== auth.authorized.binding.bindingHash || !Number.isFinite(deadline)
+    || decision.bindingHash !== boundCredential.binding.bindingHash || !Number.isFinite(deadline)
     || deadline !== Date.parse(c.quoteExpiresAt)) return unavailable(d, 'ENTRY', i.orderId);
   const { orderId, contextId, createRequestKey, quoteHash, entryNotAfter } = decision;
   const enteredInput = { actorUserId: i.actorUserId, orderId };
   const contextual = { ...c, orderId, contextId, quoteHash };
+  auth ??= await requestAuthorizedToken(d, i, boundCredential);
+  if ('outcome' in auth) return auth.outcome;
   if (!before(d, entryNotAfter)) { log(d, 'PREPARE', orderId); return { kind: 'BLOCKED', reason: 'QUOTE_EXPIRED' }; }
   let response;
   try { response = await d.transport.createOrder({ environment: auth.authorized.binding.environment, accessToken: auth.authorized.accessToken,
@@ -453,7 +473,7 @@ export async function capturePayPalOrder(d: PayPalChargeDeps, i: Input & { appro
   if (!matches(i.approvedProviderOrderId, ID) || i.approvedProviderOrderId !== c.providerOrderId) {
     log(d, 'CLAIM', i.orderId); return { kind: 'BLOCKED', reason: 'PROVIDER_ORDER_MISMATCH' };
   }
-  if (recovery(c)) return reconcileContext(d, i, c, 'USER_CAPTURE');
+  if (hasPayPalSubmissionRecovery(c)) return reconcileContext(d, i, c, 'USER_CAPTURE');
   const refusal = freshRefusal(d, c); if (refusal) { log(d, 'CLAIM', i.orderId); return refusal; }
   const auth = await authorize(d, i, c); if ('outcome' in auth) return auth.outcome;
   const a = auth.authorized;
@@ -506,8 +526,11 @@ export async function capturePayPalOrder(d: PayPalChargeDeps, i: Input & { appro
   return settleSubmission(d, i, c, a, intent.lease, response);
 }
 
-export async function reconcilePayPalOrder(d: PayPalChargeDeps, i: Input): Promise<PayPalChargeOutcome> {
-  const loaded = await owner(d, i); return 'outcome' in loaded ? loaded.outcome : reconcileContext(d, i, loaded.context, 'USER_RECONCILE');
+export async function reconcilePayPalOrder(d: PayPalChargeDeps, i: Input & { recoveryOnly?: boolean }): Promise<PayPalChargeOutcome> {
+  const loaded = await owner(d, i);
+  if ('outcome' in loaded) return loaded.outcome;
+  if (i.recoveryOnly && !hasPayPalSubmissionRecovery(loaded.context)) return { kind: 'BLOCKED', reason: 'RECOVERY_NOT_AVAILABLE' };
+  return reconcileContext(d, i, loaded.context, 'USER_RECONCILE');
 }
 export async function getPayPalChargeStatus(d: Pick<PayPalChargeDeps, 'repository'>, i: Input): Promise<PayPalChargeOutcome> {
   const loaded = await owner({ repository: d.repository }, i); if ('outcome' in loaded) return loaded.outcome;

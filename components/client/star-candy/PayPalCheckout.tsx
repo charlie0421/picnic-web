@@ -10,10 +10,9 @@ import { createPayPalOrderActions, createQuotedPayPalOrder, payPalOrderApi,
 import { isServerOrderUuid, parseServerOrderRequest } from '@/lib/payment/server-order';
 
 type Attempt = { input: PayPalQuoteInput; quote?: PayPalQuote; captureAttempted?: boolean };
-// overseasSandbox: the server-decided overseas SANDBOX scope. It needs the sandbox SDK and refuses KR billing here;
-// the server refuses KR again. The country is what the buyer types, never a value taken from the page language.
+type LiveCheckout = { clientId: string; policyVersion: string };
 type Props = { userId: string; productId: string; language: string; t: (key: string) => string; onClose: () => void;
-  overseasSandbox?: boolean };
+  overseasSandbox?: boolean; liveCheckout?: LiveCheckout | null };
 const countryPattern = /^[A-Z]{2}$/;
 
 function recover(key: string): Attempt | null {
@@ -29,6 +28,15 @@ function recover(key: string): Attempt | null {
     throw new Error('INVALID_PAYPAL_QUOTE');
   }
   return attempt;
+}
+
+const liveStorageKey = (userId: string) => 'web-paypal-live-checkout-v1:' + userId;
+
+export function savedLivePayPalProduct(userId: string): string | null {
+  try {
+    const attempt = recover(liveStorageKey(userId));
+    return attempt?.quote?.environment === 'LIVE' ? attempt.input.productId : null;
+  } catch { return null; }
 }
 
 function formatUsd(minor: string): string {
@@ -50,10 +58,15 @@ function paymentPending(value: PayPalChargeBrowserDto | null): boolean {
     || value.state === 'SUBMISSION_UNKNOWN';
 }
 
-export function PayPalCheckout({ userId, productId, language, t, onClose, overseasSandbox = false }: Props) {
-  const storageKey = 'web-paypal-checkout-v1:' + userId;
+export function PayPalCheckout({ userId, productId, language, t, onClose, overseasSandbox = false, liveCheckout }: Props) {
+  const isLiveCheckout = liveCheckout !== undefined;
+  const storageKey = isLiveCheckout ? liveStorageKey(userId) : 'web-paypal-checkout-v1:' + userId;
   const [restored] = useState(() => {
-    try { return { attempt: recover(storageKey), error: false }; }
+    try {
+      const attempt = recover(storageKey);
+      if (isLiveCheckout && attempt?.quote && attempt.quote.environment !== 'LIVE') return { attempt: null, error: true };
+      return { attempt, error: false };
+    }
     catch { return { attempt: null, error: true }; }
   });
   const [attempt, setAttempt] = useState<Attempt | null>(restored.attempt);
@@ -68,14 +81,13 @@ export function PayPalCheckout({ userId, productId, language, t, onClose, overse
   const host = useRef<HTMLDivElement | null>(null);
   const inFlight = useRef(false);
   const mounted = useRef(false);
-  // The overseas sandbox accepts only the sandbox SDK. Any other value leaves the SDK environment unset.
   const sdkEnvironment = process.env.NEXT_PUBLIC_PAYPAL_ENV;
-  const environment: 'production' | 'sandbox' | undefined = sdkEnvironment === 'sandbox' ? 'sandbox'
-    : sdkEnvironment === 'production' && !overseasSandbox ? 'production' : undefined;
-  const clientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
-  const policy = process.env.NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION;
+  const environment = isLiveCheckout ? (liveCheckout ? 'production' : undefined)
+    : sdkEnvironment === 'sandbox' ? 'sandbox' : sdkEnvironment === 'production' && !overseasSandbox ? 'production' : undefined;
+  const clientId = isLiveCheckout ? liveCheckout?.clientId : process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
+  const policy = isLiveCheckout ? liveCheckout?.policyVersion : process.env.NEXT_PUBLIC_WEB_PAYPAL_POLICY_VERSION;
   const configured = clientId && policy && environment;
-  const domestic = overseasSandbox && country === 'KR';
+  const domestic = (overseasSandbox || isLiveCheckout) && country === 'KR';
   const countryAllowed = countryPattern.test(country) && !domestic;
   const quote = attempt?.quote;
   const currentProduct = !attempt || attempt.input.productId === productId.toUpperCase();
@@ -205,7 +217,15 @@ export function PayPalCheckout({ userId, productId, language, t, onClose, overse
         sessionStorage.setItem(storageKey, JSON.stringify(next));
         if (mounted.current) setAttempt(next);
       }
-      const status = await payPalOrderApi(order.orderId)('status');
+      const api = payPalOrderApi(order.orderId);
+      let status = await api('status');
+      if (isLiveCheckout && paymentPending(status)) {
+        // The server admits only recovery work after shutdown. Keep the last known status if a read is deferred.
+        try {
+          await api('reconcile');
+          status = await api('status');
+        } catch { /* The owner can request status again. */ }
+      }
       if (!mounted.current) return;
       if (notSubmitted(status) && (priorAttempt || Date.parse(order.expiresAt) <= Date.now())) {
         const saved = recover(storageKey);
@@ -248,7 +268,7 @@ export function PayPalCheckout({ userId, productId, language, t, onClose, overse
   return (
     <Dialog isOpen onClose={close} title="PayPal" size="md">
       <Dialog.Content className="space-y-4">
-        {!quote && currentProduct && (
+        {!quote && currentProduct && liveCheckout !== null && (
           <form onSubmit={start} className="space-y-4">
             <label className="block text-sm">
               {language === 'ko' ? '결제 국가 (영문 두 글자)' : 'Billing country (two letters)'}
@@ -290,7 +310,8 @@ export function PayPalCheckout({ userId, productId, language, t, onClose, overse
               </button>
             )}
         </>}
-        {(!configured || failed || !canReuse || (hasUpdate && !granted && !pending && !notSubmitted(outcome))) && <p role="alert" className="text-sm text-red-700">{t('payment_error_occurred')}</p>}
+        {((liveCheckout !== null && (!configured || !canReuse)) || failed || (hasUpdate && !granted && !pending && !notSubmitted(outcome)))
+          && <p role="alert" className="text-sm text-red-700">{t('payment_error_occurred')}</p>}
       </Dialog.Content>
     </Dialog>
   );

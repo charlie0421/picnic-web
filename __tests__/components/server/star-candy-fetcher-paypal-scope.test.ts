@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stubPayPalLiveEnvironment } from '../../helpers/paypal-live-fixture';
 
 // The storefront decides the PayPal advertisement on the server with the same Host rule as the routes, the pinned
 // public SDK app and the isolated catalog URL. Catalog, reviewer and headers are fakes; every value is synthetic.
@@ -36,17 +37,32 @@ function stubScope(patch: Record<string, string | undefined> = {}) {
   for (const [key, value] of Object.entries(values)) vi.stubEnv(key, value);
 }
 
-async function advertised(headers: Record<string, string>): Promise<unknown> {
+async function storefrontProps(headers: Record<string, string>) {
   fake.headers = new Map(Object.entries(headers));
   const { default: Fetcher } = await import('@/components/server/star-candy/StarCandyProductsFetcher');
-  const element = await Fetcher({}) as { props: { payPalSandboxActorId: unknown } };
-  return element.props.payPalSandboxActorId;
+  const element = await Fetcher({}) as { props: { payPalSandboxActorId: unknown; payPalLiveCheckout: unknown; payPalLiveOnly: boolean } };
+  return element.props;
 }
+
+const advertised = async (headers: Record<string, string>) => (await storefrontProps(headers)).payPalSandboxActorId;
 
 beforeEach(() => { fake.user = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; vi.stubGlobal('fetch', vi.fn(() => { throw new Error('UNEXPECTED_NETWORK'); })); });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('storefront PayPal advertisement', () => {
+  it('serializes only the LIVE buyer identity and public checkout configuration', async () => {
+    stubPayPalLiveEnvironment(fake.user!);
+    const props = await storefrontProps({ host: 'www.picnic.fan', 'x-forwarded-proto': 'https' });
+    expect(props.payPalLiveOnly).toBe(true);
+    expect(props.payPalLiveCheckout).toEqual({ actorUserId: fake.user, clientId: 'synthetic-live-client', policyVersion: 'policy-v1' });
+    expect(JSON.stringify(props)).not.toMatch(/fixture-live-secret|live-account|live-merchant|bindingHash/);
+  });
+
+  it('does not serialize LIVE checkout configuration for a different session', async () => {
+    stubPayPalLiveEnvironment('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect((await storefrontProps({ host: 'www.picnic.fan' })).payPalLiveCheckout).toBeUndefined();
+  });
+
   it('advertises ordinary PayPal only inside the scope with the pinned public app', async () => {
     stubScope();
     expect(await advertised({ host: HOST })).toBe(fake.user);

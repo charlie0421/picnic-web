@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closedPayPalCredentialResolver } from '@/lib/payment/paypal-charge/orchestrator';
+import { paypalLiveBindingHash, stubPayPalLiveEnvironment } from '../../helpers/paypal-live-fixture';
 
 // The internal reconciliation job uses the same fail-closed resolver as the browser routes, with the same Host rule
 // and the same Git branch identity. Every value is a synthetic fixture; no network call is made.
@@ -36,6 +37,19 @@ beforeEach(() => { vi.stubGlobal('fetch', vi.fn(() => { throw new Error('UNEXPEC
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('reconciliation credential wiring', () => {
+  it('resolves the pinned LIVE credential for operator recovery with new purchases closed', async () => {
+    stubPayPalLiveEnvironment(ACCOUNT, { PAYPAL_OVERSEAS_LIVE_ENABLED: undefined });
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'synthetic-service-key');
+    const { createClosedReconciliationDeps } = await import('@/lib/payment/paypal-charge/reconciliation-entry');
+    const factory = createClosedReconciliationDeps().executorDeps;
+    const scoped = factory({ host: 'www.picnic.fan', liveHost: 'www.picnic.fan' }).chargeDeps({ window: null } as never);
+    const closed = factory({ host: 'www.picnic.fan', liveHost: null }).chargeDeps({ window: null } as never);
+    const live = { provider: 'PAYPAL', environment: 'LIVE', credentialRef: 'paypal.live', bindingVersion: '4',
+      bindingHash: paypalLiveBindingHash } as const;
+    await expect(scoped.credentials.resolve(live)).resolves.toEqual({ clientId: 'synthetic-live-client', clientSecret: 'fixture-live-secret' });
+    await expect(closed.credentials.resolve(live)).resolves.toBeNull();
+  });
+
   it('resolves only the pinned SANDBOX binding for the exact incoming Host inside the scope', async () => {
     stubScope();
     const deps = await chargeDeps(HOST);
@@ -65,14 +79,14 @@ describe('reconciliation credential wiring', () => {
 });
 
 describe('reconciliation job Host', () => {
-  async function observedHost(url: string, headers: Record<string, string>) {
+  async function observedHost(url: string, headers: Record<string, string>, key: 'host' | 'liveHost' = 'host') {
     stubScope();
     const { createReconciliationHandler } = await import('@/lib/payment/paypal-charge/reconciliation-entry');
     const seen: Array<string | null> = [];
     // The executor dependencies stop the run right after the scope decision. The job secret check runs first, as before.
     const handler = createReconciliationHandler({ secret: () => JOB_SECRET, newId: () => '00000000-0000-4000-8000-000000000001',
       instanceId: 'fixture', maxItems: 1, log: () => undefined,
-      executorDeps: scope => { seen.push(scope.host); throw new Error('FIXTURE_STOP'); } });
+      executorDeps: scope => { seen.push(scope[key] ?? null); throw new Error('FIXTURE_STOP'); } });
     const response = await handler(new Request(url, { method: 'POST',
       headers: { 'x-payment-reconciliation-secret': JOB_SECRET, ...headers } }));
     expect(response.status).toBe(503);
@@ -90,6 +104,12 @@ describe('reconciliation job Host', () => {
     ['a URL on another host', 'https://www.picnic.fan/x', { host: HOST }],
   ] as const)('passes no Host with %s', async (_label, url, headers) => {
     expect(await observedHost(url, headers)).toEqual([null]);
+  });
+
+  it('passes the production LIVE host with the proxy HTTPS header', async () => {
+    const url = 'https://www.picnic.fan/api/internal/payment/paypal-reconciliation';
+    expect(await observedHost(url, { host: 'www.picnic.fan', 'x-forwarded-proto': 'https' }, 'liveHost')).toEqual(['www.picnic.fan']);
+    expect(await observedHost(url, { host: 'www.picnic.fan', 'x-forwarded-proto': 'http' }, 'liveHost')).toEqual([null]);
   });
 
   it('starts no run without the job secret', async () => {

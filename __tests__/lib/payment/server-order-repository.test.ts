@@ -6,10 +6,10 @@ const actorUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const input = { actorUserId, productId: 'STAR100', provider: 'paypal' as const, billingCountry: 'US',
   requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', acceptedPolicyVersion: 'policy-v1' };
 const fetchMock = vi.fn();
-function responseData() {
+function responseData(environment: 'LIVE' | 'SANDBOX' = 'SANDBOX') {
   return { order_id: '11111111-1111-4111-8111-111111111111', quote_id: '22222222-2222-4222-8222-222222222222', replayed: false,
     quote: { contract_version: 'web-payment-quote.v1', product_id: 'STAR100', product_name: 'Star',
-      provider: 'PAYPAL', environment: 'LIVE', billing_country: 'US', currency: 'USD',
+      provider: 'PAYPAL', environment, billing_country: 'US', currency: 'USD',
       amount_minor: '9007199254740993', base_star: '100', product_bonus: '5', quantity: '1',
       issued_at: '2026-11-13T00:00:00.123456Z', expires_at: '2026-11-13T00:15:00.123456Z',
       accepted_policy_version: 'policy-v1', product_policy_version: 'product-v1', bonus_policy_version: 'bonus-v1',
@@ -53,6 +53,11 @@ describe('service-only order RPC repository', () => {
     expect(init.cache).toBe('no-store');
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.stringify(dto)).not.toContain('PRIVATE_');
+  });
+  it('refuses a LIVE quote from the generic PayPal order RPC', async () => {
+    wireData = responseData('LIVE');
+    await expect(createServerOrder(input)).rejects.toMatchObject({ status: 503, code: 'WEB_PAYMENT_ORDER_UNAVAILABLE' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it('applies the ten-second abort deadline to the RPC without making another request', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout');

@@ -405,6 +405,37 @@ describe('server PayPal CREATE authority', () => {
     expect(await ensurePayPalProviderOrder(h.deps, input)).toEqual({ kind: 'PROVIDER_ORDER_READY', providerOrderId: PROVIDER_ORDER, replayed: true });
     expectNoProvider(h); expect(rpcCalls(h, RPC.prepare)).toHaveLength(0); expect(h.calls).toHaveLength(1);
   });
+  it('replays a linked LIVE order only after matching the pinned application and passing DB entry', async () => {
+    const context = { ...NATIVE_FOUND, environment: 'LIVE' };
+    const h = boundaries({ [RPC.getter]: [{ data: context }, { data: context }],
+      [RPC.prepare]: [{ data: { ...NATIVE_PREPARED, environment: 'LIVE' } }] });
+    h.bindings.getProviderBinding.mockResolvedValue({ ...BINDING, environment: 'LIVE' });
+    h.entry.authorizeProviderEntry.mockResolvedValue({ kind: 'ORDER_LINKED' });
+    expect(await ensurePayPalProviderOrder(h.deps, input)).toEqual({ kind: 'PROVIDER_ORDER_READY', providerOrderId: PROVIDER_ORDER, replayed: true });
+    expect(h.trail).toEqual([RPC.getter, RPC.prepare, 'binding', 'resolve', 'entry', RPC.getter]);
+    expect(h.entry.authorizeProviderEntry).toHaveBeenCalledExactlyOnceWith({ actorUserId: ACTOR, orderId: ORDER,
+      contextId: CONTEXT, createRequestKey: CREATE_KEY, bindingHash: BINDING.bindingHash });
+  });
+  it.each(['app identity differs', 'DB gate closed'] as const)('does not expose a linked LIVE order when the %s', async reason => {
+    const h = boundaries({ [RPC.getter]: [{ data: { ...NATIVE_FOUND, environment: 'LIVE' } }],
+      [RPC.prepare]: [{ data: { ...NATIVE_PREPARED, environment: 'LIVE' } }] });
+    h.bindings.getProviderBinding.mockResolvedValue({ ...BINDING, environment: 'LIVE',
+      expectedPayPalClientId: reason === 'app identity differs' ? 'different-client' : BINDING.expectedPayPalClientId });
+    h.entry.authorizeProviderEntry.mockResolvedValue({ kind: 'BLOCKED', reason: 'CHARGE_CLOSED' });
+    const outcome = await ensurePayPalProviderOrder(h.deps, input);
+    expect(outcome).toEqual(reason === 'app identity differs'
+      ? { kind: 'UNAVAILABLE', stage: 'CREDENTIAL' } : { kind: 'BLOCKED', reason: 'CHARGE_CLOSED' });
+    expect(h.transport.requestToken).not.toHaveBeenCalled();
+    expectNoSubmission(h);
+  });
+  it('uses LIVE for a new provider order only after passing DB entry', async () => {
+    const h = boundaries({ [RPC.getter]: [{ data: { ...NATIVE_FOUND, environment: 'LIVE', provider_order_id: null } }],
+      [RPC.prepare]: [{ data: { ...NATIVE_PREPARED, environment: 'LIVE' } }] });
+    h.bindings.getProviderBinding.mockResolvedValue({ ...BINDING, environment: 'LIVE' });
+    expect(await ensurePayPalProviderOrder(h.deps, input)).toEqual({ kind: 'PROVIDER_ORDER_READY', providerOrderId: PROVIDER_ORDER, replayed: true });
+    expect(h.trail).toEqual([RPC.getter, RPC.prepare, 'binding', 'resolve', 'entry', 'token', 'create', RPC.bind]);
+    expect(h.transport.createOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ environment: 'LIVE' }));
+  });
   it('prepares and verifies binding before token and binds only the actual CREATE response', async () => {
     const h = boundaries({ [RPC.getter]: [{ data: { ...NATIVE_FOUND, provider_order_id: null } }] });
     const result = await ensurePayPalProviderOrder(h.deps, input);

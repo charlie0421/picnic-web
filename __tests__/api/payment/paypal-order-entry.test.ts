@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { stubPayPalLiveEnvironment } from '../../helpers/paypal-live-fixture';
 
 const auth = vi.hoisted(() => ({ getUser: vi.fn(), create: vi.fn(), from: vi.fn(), select: vi.fn(), eq: vi.fn(), profile: vi.fn() }));
 const getChargeContext = vi.hoisted(() => vi.fn());
@@ -83,11 +84,62 @@ describe('server-order PayPal routes', () => {
     expect(checkout.ensure).not.toHaveBeenCalled();
   });
 
-  it('keeps LIVE checkout independent of the sandbox role', async () => {
+  it('refuses to disclose a LIVE link outside the production scope', async () => {
     getChargeContext.mockResolvedValue({ kind: 'FOUND', context: { provider: 'PAYPAL', environment: 'LIVE' } });
     const response = await (await load['provider-order']())(request('provider-order', {}), param());
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(403);
+    expect(checkout.ensure).not.toHaveBeenCalled();
     expect(auth.from).not.toHaveBeenCalled();
+  });
+
+  describe('overseas PayPal LIVE routes on the canonical host', () => {
+    function liveRequest(action: 'provider-order' | 'capture' | 'reconcile' | 'status') {
+      const url = `${ORIGIN}/api/payment/orders/${ORDER}/paypal/${action}`;
+      const headers = { host: 'www.picnic.fan', origin: ORIGIN, 'content-type': 'application/json', 'x-forwarded-proto': 'https' };
+      return new NextRequest(url, action === 'status' ? { headers } : { method: 'POST', headers,
+        body: JSON.stringify(action === 'capture' ? { approvedProviderOrderId: PROVIDER_ORDER } : {}) });
+    }
+
+    beforeEach(() => {
+      getChargeContext.mockResolvedValue({ kind: 'FOUND', context: { provider: 'PAYPAL', environment: 'LIVE',
+        providerOrderId: PROVIDER_ORDER, providerCaptureId: null, paymentState: 'NOT_SUBMITTED',
+        settlementState: 'NOT_INTAKE', submissionIntentRecorded: false } });
+    });
+
+    it('admits the scoped owner without the SANDBOX administrator role', async () => {
+      stubPayPalLiveEnvironment(USER);
+      const response = await (await load['provider-order']())(liveRequest('provider-order'), param());
+      expect(response.status).toBe(200);
+      expect(auth.from).not.toHaveBeenCalled();
+      expect(checkout.ensure).toHaveBeenCalledOnce();
+    });
+
+    it.each(['provider-order', 'capture', 'reconcile'] as const)('refuses %s for a different authenticated owner', async action => {
+      stubPayPalLiveEnvironment(ORDER);
+      expect((await (await load[action]())(liveRequest(action), param())).status).toBe(403);
+      expect(checkout.ensure).not.toHaveBeenCalled();
+      expect(checkout.capture).not.toHaveBeenCalled();
+      expect(checkout.reconcile).not.toHaveBeenCalled();
+    });
+
+    it('keeps status and eligible recovery available after the Web kill switch closes new charges', async () => {
+      stubPayPalLiveEnvironment(USER, { PAYPAL_OVERSEAS_LIVE_ENABLED: undefined });
+      const invoke = async (action: 'provider-order' | 'capture' | 'reconcile' | 'status') =>
+        (await load[action]())(liveRequest(action), param());
+      expect((await invoke('status')).status).toBe(200);
+      expect((await invoke('provider-order')).status).toBe(403);
+      expect((await invoke('capture')).status).toBe(403);
+      expect((await invoke('reconcile')).status).toBe(403);
+      expect(checkout.reconcile).not.toHaveBeenCalled();
+      getChargeContext.mockResolvedValue({ kind: 'FOUND', context: { provider: 'PAYPAL', environment: 'LIVE',
+        providerOrderId: PROVIDER_ORDER, providerCaptureId: null, paymentState: 'SUBMISSION_UNKNOWN',
+        settlementState: 'NOT_INTAKE', submissionIntentRecorded: true } });
+      expect((await invoke('reconcile')).status).toBe(200);
+      expect(checkout.ensure).not.toHaveBeenCalled();
+      expect(checkout.capture).not.toHaveBeenCalled();
+      expect(checkout.reconcile).toHaveBeenCalledExactlyOnceWith(expect.any(Object),
+        { actorUserId: USER, orderId: ORDER, recoveryOnly: true });
+    });
   });
 
   it('fails closed on a sandbox profile lookup error', async () => {
@@ -436,18 +488,18 @@ describe('overseas PayPal SANDBOX scope on the charge routes', () => {
     expect(checkout.status).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { actorUserId: USER, orderId: ORDER });
   });
 
-  it.each(['provider-order', 'capture', 'reconcile'] as const)('keeps a LIVE owned context outside the scope on the existing %s policy',
+  it.each(['provider-order', 'capture', 'reconcile'] as const)('closes %s for a LIVE owned context outside the LIVE scope',
     async path => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://api.picnic.fan');
       getChargeContext.mockResolvedValue({ kind: 'FOUND', context: liveContext(CONTEXT, PROVIDER_ORDER) });
       const response = await (await load[path]())(request(path, path === 'capture' ? { approvedProviderOrderId: PROVIDER_ORDER } : {}),
         param());
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'WEB_PAYMENT_NOT_AVAILABLE' });
       expect(auth.from).not.toHaveBeenCalled();
       expect(getProviderBinding).not.toHaveBeenCalled();
       const called = path === 'provider-order' ? checkout.ensure : path === 'capture' ? checkout.capture : checkout.reconcile;
-      expect(called).toHaveBeenCalledOnce();
-      const { closedPayPalCredentialResolver } = await import('@/lib/payment/paypal-charge/orchestrator');
-      expect(called.mock.calls[0][0].credentials).toBe(closedPayPalCredentialResolver);
+      expect(called).not.toHaveBeenCalled();
     });
 
   it('keeps owner reconcile outside the scope unchanged: no context read and the closed resolver', async () => {

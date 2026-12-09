@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { logSafeError, logSafeWarn } from '@/utils/log-safe-error';
 import { createRpcChargeBindingSource } from './binding-source';
 import { RECONCILIATION_METRIC_KEYS, type ReadWindow, type ReconciliationMetrics } from './durability-contract';
+import { payPalLiveChargeAuthority, payPalLiveRequestHost, readPayPalLiveScope, usesPayPalProductionDatabase } from './live-scope';
 import type { PayPalChargeDeps } from './orchestrator';
 import { createRpcProviderEntryGate } from './provider-entry';
 import { readSignal } from './read-cycle';
@@ -29,9 +30,8 @@ const READ_RPC_NAMES = ['get_web_payment_charge_context', 'get_web_payment_provi
 export type ReconciliationEntryDeps = {
   // The configured internal secret. A missing or empty value is unset.
   secret: () => string | null | undefined;
-  // Called once for each accepted invocation, after authentication. host is the one unambiguous incoming Host
-  // (payPalSandboxRequestHost) or null. It only decides whether the overseas SANDBOX credential may open.
-  executorDeps: (scope: { host: string | null }) => ReconciliationExecutorDeps;
+  // Called once after authentication. Each host has already passed its scope's request checks.
+  executorDeps: (scope: { host: string | null; liveHost?: string | null }) => ReconciliationExecutorDeps;
   newId: () => string;
   instanceId: string;
   // Fixed batch limit of the deployment, 1..25. A request cannot change it.
@@ -49,10 +49,6 @@ function sameSecret(provided: string | null, configured: string): boolean {
   const left = Buffer.from(provided, 'utf8'); const right = Buffer.from(configured, 'utf8');
   return left.length === right.length && timingSafeEqual(left, right);
 }
-// The parsed URL host, or null when the URL cannot be read. null never matches a Host header.
-function urlHost(value: string): string | null {
-  try { return new URL(value).host; } catch { return null; }
-}
 function batchLimit(value: number): number {
   return Number.isFinite(value) ? Math.min(MAX_ITEMS, Math.max(1, Math.trunc(value))) : 1;
 }
@@ -69,8 +65,10 @@ export function createReconciliationHandler(deps: ReconciliationEntryDeps): (req
     if (typeof configured !== 'string' || configured.length === 0) return respond({ error: 'RECONCILIATION_UNAVAILABLE' }, 503);
     if (!sameSecret(request.headers.get(SECRET_HEADER), configured)) return respond({ error: 'UNAUTHORIZED' }, 401);
     try {
-      const host = payPalSandboxRequestHost(request.headers, urlHost(request.url));
-      const summary = await runPayPalReconciliationBatch(deps.executorDeps({ host }), { executorId: deps.newId(), runId: deps.newId(),
+      const url = new URL(request.url);
+      const host = payPalSandboxRequestHost(request.headers, url.host);
+      const liveHost = payPalLiveRequestHost(request.headers, url);
+      const summary = await runPayPalReconciliationBatch(deps.executorDeps({ host, liveHost }), { executorId: deps.newId(), runId: deps.newId(),
         instanceId: deps.instanceId, maxItems: batchLimit(deps.maxItems), signal: request.signal });
       // A STARTED or FINISHED record with no ACK. The executor logged the failed record.
       if (!summary.started || !summary.finished) return respond({ error: 'RECONCILIATION_UNAVAILABLE' }, 503);
@@ -113,11 +111,8 @@ const logCharge: PayPalChargeDeps['log'] = entry => {
   else logSafeWarn(entry.code, new Error(entry.code), fields);
 };
 
-// Dependencies of one accepted invocation: one new service client and the same fail-closed credential resolver as the
-// browser routes. The resolver stays closed unless this deployment and the exact incoming Host are inside the overseas
-// SANDBOX scope. A missing or mismatched Host keeps it closed, and the run continues as the closed operator job.
-// LIVE never resolves, so a LIVE run sends no provider request.
-function createClosedExecutorDeps(scope: { host: string | null }): ReconciliationExecutorDeps {
+// The operator keeps the immutable LIVE binding for recovery while new purchases are closed.
+function createClosedExecutorDeps(scope: { host: string | null; liveHost?: string | null }): ReconciliationExecutorDeps {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL; const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) throw new ChargeRepositoryError('CONFIG');
   // The executor passes the read window of the run with each claimed item.
@@ -127,8 +122,10 @@ function createClosedExecutorDeps(scope: { host: string | null }): Reconciliatio
     global: { fetch: createReadWindowFetch(readRpcTargets(url), () => window) },
   });
   const repository = createWebPaymentChargeRepository(client);
-  const { bindings, credentials } = payPalSandboxChargeAuthority(isPayPalOverseasSandboxOpen(scope?.host ?? null),
-    createRpcChargeBindingSource(client));
+  const source = createRpcChargeBindingSource(client);
+  const live = usesPayPalProductionDatabase() ? readPayPalLiveScope(scope.liveHost ?? null) : null;
+  const { bindings, credentials } = live ? payPalLiveChargeAuthority(live, source)
+    : payPalSandboxChargeAuthority(isPayPalOverseasSandboxOpen(scope.host), source);
   const entry = createRpcProviderEntryGate(client);
   const transport = createPayPalFetchTransport((target, init) => fetch(target, init));
   return {
