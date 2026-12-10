@@ -12,16 +12,19 @@ vi.mock('@/stores/languageStore', () => ({
  */
 const swrState: Record<string, { data?: unknown; error?: unknown; isLoading: boolean }> = {};
 const mutateSpies: Record<string, ReturnType<typeof vi.fn>> = {};
+const swrOptions: Record<string, { shouldRetryOnError?: boolean | ((err: Error) => boolean) } | undefined> = {};
 
 vi.mock('swr', () => ({
-  default: (key: string) => {
+  default: (key: string, _fetcher: unknown, options?: (typeof swrOptions)[string]) => {
     const s = swrState[key] ?? { isLoading: true };
     mutateSpies[key] = mutateSpies[key] ?? vi.fn();
+    swrOptions[key] = options;
     return { ...s, mutate: mutateSpies[key] };
   },
 }));
 
 import ExpiryGuideClient from '@/app/[lang]/(mypage)/mypage/expiry-guide/ExpiryGuideClient';
+import { RequiredAgreementRedirect } from '@/lib/required-agreement/handle-required-agreement';
 
 const WALLET = '/api/user/wallet';
 const EXPIRING = '/api/user/wallet/expiring-bonus';
@@ -144,6 +147,33 @@ describe('ExpiryGuideClient', () => {
     act(() => { vi.advanceTimersByTime(24 * 60 * 60 * 1000); });
     expect(mutateSpies[WALLET]).toHaveBeenCalledTimes(2);
     expect(mutateSpies[EXPIRING]).toHaveBeenCalledTimes(2);
+  });
+
+  // PICNIC-3353: jsonFetcher 는 동의 화면으로 이동시킨 뒤 RequiredAgreementRedirect 를 던진다.
+  it('동의 화면으로 이동 중(RequiredAgreementRedirect)에는 실패 문구 대신 로딩을 보여 준다', () => {
+    swrState[WALLET] = { error: new RequiredAgreementRedirect(), isLoading: false };
+    swrState[EXPIRING] = { error: new RequiredAgreementRedirect(), isLoading: false };
+
+    render(<ExpiryGuideClient />);
+
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    expect(screen.queryByText('wallet_load_failed')).toBeNull();
+    expect(screen.queryByText('bonus_candy_expiration_policy_load_fail')).toBeNull();
+  });
+
+  it('RequiredAgreementRedirect 는 SWR 이 다시 요청하지 않고, 그 밖의 오류는 기존처럼 재시도한다', () => {
+    swrState[WALLET] = wallet('13');
+    swrState[EXPIRING] = { data: { months: [] }, isLoading: false };
+
+    render(<ExpiryGuideClient />);
+
+    for (const key of [WALLET, EXPIRING]) {
+      const retry = swrOptions[key]?.shouldRetryOnError;
+      expect(typeof retry).toBe('function');
+      const shouldRetry = retry as (err: Error) => boolean;
+      expect(shouldRetry(new RequiredAgreementRedirect())).toBe(false);
+      expect(shouldRetry(new Error('WALLET_LOAD_FAILED'))).toBe(true);
+    }
   });
 
   it('언마운트 후에는 타이머가 더 이상 갱신하지 않는다', () => {

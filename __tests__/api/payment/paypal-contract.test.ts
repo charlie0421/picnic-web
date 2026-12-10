@@ -28,6 +28,11 @@ vi.mock('@/lib/supabase/server', () => ({
   isWithdrawnUser: async () => false,
   createServerSupabaseClient: async () => ({
     auth: { getUser: async () => ({ data: { user: mocks.user }, error: null }) },
+    // PICNIC-3353: 세션 클라이언트의 동의 상태 RPC 는 동의한 회원으로 답한다(적립 rpc 는 아래 관리자 키 모의).
+    rpc: async () => ({
+      data: { user_id: mocks.user?.id, agreed: true, terms: '2026-12-01T09:00:00.000Z', privacy: '2026-12-01T09:00:00.000Z' },
+      error: null,
+    }),
     from: (table: string) => {
       const b: Record<string, unknown> = {};
       Object.assign(b, {

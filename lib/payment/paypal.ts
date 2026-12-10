@@ -1,4 +1,9 @@
 import { loadScript, PayPalNamespace } from '@paypal/paypal-js';
+import {
+  isRequiredAgreementResponse,
+  redirectToRequiredAgreement,
+  RequiredAgreementRedirect,
+} from '@/lib/required-agreement/handle-required-agreement';
 
 interface PayPalConfig {
   clientId: string;
@@ -90,6 +95,12 @@ class PayPalService {
       });
 
       const data = await response.json();
+
+      // 필수 약관 동의 전(PICNIC-3353): 주문을 만들지 않았다. 동의 화면으로 가고 멈춘다.
+      if (isRequiredAgreementResponse(response.status, data)) {
+        redirectToRequiredAgreement();
+        throw new RequiredAgreementRedirect();
+      }
 
       if (!response.ok) {
         throw new Error(data.error || 'Failed to create order');

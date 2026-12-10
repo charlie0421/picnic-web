@@ -6,6 +6,11 @@ import { useLanguageStore } from '@/stores/languageStore';
 import { useLanguage } from '@/hooks/useLanguage';
 import { formatWalletAmount } from '@/lib/wallet/parse';
 import type { CurrencyHistoryItem, CurrencyHistoryPage } from '@/types/wallet';
+import {
+  isRequiredAgreementResponse,
+  redirectToRequiredAgreement,
+  REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
+} from '@/lib/required-agreement/handle-required-agreement';
 
 type Tab = 'STAR_CANDY' | 'BONUS_STAR_CANDY' | 'COTTON_CANDY';
 
@@ -44,6 +49,16 @@ export default function CandyHistoryClient() {
       const response = await fetch(`/api/user/wallet/history?${params.toString()}`);
       const result = await response.json();
       if (seq !== requestSeqRef.current) return; // 낡은 응답 — 무시
+      // 필수 약관 동의 전(PICNIC-3353): 동의 화면으로 가고 멈춘다. 오류 문구를 띄우지 않는다.
+      if (isRequiredAgreementResponse(response.status, result)) {
+        redirectToRequiredAgreement();
+        return;
+      }
+      // 동의 상태 조회 실패(503)는 서버의 영어 설명 대신 번역된 일시 오류 문구를 보여 준다.
+      // 번역은 그릴 때 한다(번역 로딩 전이면 빈 문자열이라 오류가 사라진다).
+      if (result?.code === REQUIRED_AGREEMENT_UNAVAILABLE_CODE) {
+        throw new Error(REQUIRED_AGREEMENT_UNAVAILABLE_CODE);
+      }
       if (!response.ok || !result.success) {
         throw new Error(result.error || 'WALLET_HISTORY_LOAD_FAILED');
       }
@@ -84,7 +99,9 @@ export default function CandyHistoryClient() {
       </div>
 
       {error && (
-        <div className="text-red-600 text-sm mb-4">{error}</div>
+        <div className="text-red-600 text-sm mb-4">
+          {error === REQUIRED_AGREEMENT_UNAVAILABLE_CODE ? t('required_agreement_error_unavailable') : error}
+        </div>
       )}
 
       {!isLoading && !error && isDisabled && (

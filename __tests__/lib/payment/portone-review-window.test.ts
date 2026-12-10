@@ -21,7 +21,10 @@ function setup(actor: string | null = USER, active: typeof profile | null = prof
       gt: vi.fn().mockReturnThis(), or: vi.fn().mockReturnThis(), maybeSingle: vi.fn(async () => ({ data: rows[name], error: null })) };
     return query;
   });
-  mocks.session.mockResolvedValue({ auth: { getUser: async () => ({ data: { user: actor ? { id: actor } : null }, error: null }) }, from });
+  // PICNIC-3353: 심사 계정이 필수 약관에 동의한 상태로 둔다.
+  const rpc = async () => ({ data: { user_id: actor, agreed: true, terms: '2026-12-01T09:00:00.000Z',
+    privacy: '2026-12-01T09:00:00.000Z' }, error: null });
+  mocks.session.mockResolvedValue({ auth: { getUser: async () => ({ data: { user: actor ? { id: actor } : null }, error: null }) }, from, rpc });
   return from;
 }
 beforeEach(() => {

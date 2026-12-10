@@ -5,6 +5,11 @@ import Link from 'next/link';
 import { Dialog } from '@/components/ui/Dialog';
 import { portOneService } from '@/lib/payment/portone';
 import { openReviewWindow } from '@/lib/payment/portone-hosted/review-window';
+import {
+  isRequiredAgreementResult,
+  redirectIfAgreementRequired,
+  redirectToRequiredAgreement,
+} from '@/lib/required-agreement/handle-required-agreement';
 import { WEB_CARD_REFUND_POLICY, WEB_CARD_REFUND_SECTION } from '@/lib/payment/web-card-refund-policy';
 import styles from './PortOneHostedCheckout.module.css';
 
@@ -32,7 +37,13 @@ export function PortOneReviewWindow({ productId, preview, language, t, onClose }
     setFailed(false);
     try {
       const request = await openReviewWindow(productId, preview.amount);
-      if (!request || !active.current) throw Error('UNAVAILABLE');
+      // 필수 약관 동의 전(PICNIC-3353): 결제창을 열지 않고 동의 화면으로 간다. 실패 문구는 띄우지 않는다.
+      if (isRequiredAgreementResult(request)) {
+        redirectToRequiredAgreement();
+        return;
+      }
+      // 그 밖의 code(동의 상태 조회 실패 등)는 결제창 설정이 아니므로 평소 실패로 보여 준다.
+      if (!request || 'code' in request || !active.current) throw Error('UNAVAILABLE');
       if (typeof window.PortOne?.requestPayment !== 'function' && !await portOneService.initialize()) throw Error('SDK_UNAVAILABLE');
       if (!active.current) return;
       // The pinned KG TEST channel uses manual approval. Never forward any token returned by the SDK.
@@ -42,6 +53,10 @@ export function PortOneReviewWindow({ productId, preview, language, t, onClose }
         redirectUrl: window.location.origin + '/portone-return.html?lang=' + encodeURIComponent(language) });
       if (active.current) onClose();
     } catch {
+      // 동의 전 회원의 액션 POST 는 미들웨어가 JSON 403 으로 거절해 Next 가 일반 오류로 던진다(PICNIC-3353).
+      // 동의 상태를 다시 읽어, 동의 화면으로 보냈으면 실패 문구 없이 멈춘다.
+      // 상태를 읽지 못함(unavailable)과 동의와 무관한 실패는 평소 실패 문구로 보여 준다.
+      if (await redirectIfAgreementRequired() === 'redirected') return;
       if (active.current) setFailed(true);
     } finally {
       inFlight.current = false;

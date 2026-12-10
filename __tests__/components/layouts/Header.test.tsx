@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 
 const singlePortal = [
   { id: 'vote', path: '/vote', name: 'VOTE', isActive: true, should_login: false },
@@ -81,28 +81,48 @@ vi.mock('@/components/client/NavigationLink', () => ({
 }));
 
 import Header from '@/components/layouts/Header';
+import { clearProfileConfirmation, markProfileConfirmed } from '@/lib/supabase/auth-store-profile-confirmation';
 
 describe('Header', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearProfileConfirmation();
     mocks.auth = { user: null, userProfile: null, isAuthenticated: false };
     mocks.unread.mockReturnValue(0);
     mockUseMenu.mockReturnValue({ isAdmin: false, portalMenuItems: singlePortal, activePortal: null });
   });
 
   it.each([
-    ['a logged-in administrator', true, true, 'admin-1', 'admin-1', 'admin-1'],
-    ['a member', false, true, 'user-1', 'user-1', null],
-    ['an administrator who is not logged in', true, false, 'admin-1', 'admin-1', null],
-    ['an administrator whose account is not known yet', true, true, null, 'admin-1', null],
-    ['a new account with the profile of the previous one', true, true, 'user-1', 'admin-1', null],
-    ['an account whose profile is not there yet', true, true, 'user-1', null, null],
-  ])('counts unread notifications for %s only as it should', (_label, isAdmin, isAuthenticated, id, profileId, asked) => {
+    ['a logged-in administrator', true, true, 'admin-1', 'admin-1', 'admin-1', 'admin-1'],
+    ['a member', false, true, 'user-1', 'user-1', 'user-1', null],
+    ['an administrator who is not logged in', true, false, 'admin-1', 'admin-1', 'admin-1', null],
+    ['an administrator whose account is not known yet', true, true, null, 'admin-1', 'admin-1', null],
+    ['a new account with the profile of the previous one', true, true, 'user-1', 'admin-1', 'admin-1', null],
+    ['an account whose profile is not there yet', true, true, 'user-1', null, null, null],
+    ['an administrator whose profile the API did not confirm', true, true, 'admin-1', 'admin-1', null, null],
+    ['an administrator whose confirmation belongs to another account', true, true, 'admin-1', 'admin-1', 'user-1', null],
+  ])('counts unread notifications for %s only as it should', (_label, isAdmin, isAuthenticated, id, profileId, confirmedId, asked) => {
+    if (confirmedId) markProfileConfirmed(confirmedId);
     mocks.auth = { user: id ? { id } : null, userProfile: profileId ? { id: profileId } : null, isAuthenticated };
     mockUseMenu.mockReturnValue({ isAdmin, portalMenuItems: singlePortal, activePortal: null });
     render(<Header />);
     expect(mocks.unread.mock.calls.every(([userId]) => userId === asked)).toBe(true);
     expect(mocks.unread).toHaveBeenCalled();
+  });
+
+  // 재로드가 403·503 이면 저장소 상태는 그대로이고 확인 기록만 지워진다. 헤더는 그 변화로 다시 그려져야 한다.
+  it('stops counting when the confirmation is cleared without a change of the auth state, and counts again after it is set again', () => {
+    markProfileConfirmed('admin-1');
+    mocks.auth = { user: { id: 'admin-1' }, userProfile: { id: 'admin-1' }, isAuthenticated: true };
+    mockUseMenu.mockReturnValue({ isAdmin: true, portalMenuItems: singlePortal, activePortal: null });
+    render(<Header />);
+    expect(mocks.unread).toHaveBeenLastCalledWith('admin-1');
+
+    act(() => { clearProfileConfirmation('admin-1'); });
+    expect(mocks.unread).toHaveBeenLastCalledWith(null);
+
+    act(() => { markProfileConfirmed('admin-1'); });
+    expect(mocks.unread).toHaveBeenLastCalledWith('admin-1');
   });
 
   it.each([
@@ -123,6 +143,7 @@ describe('Header', () => {
   });
 
   it('shows the number of unread notifications', () => {
+    markProfileConfirmed('admin-1');
     mocks.auth = { user: { id: 'admin-1' }, userProfile: { id: 'admin-1' }, isAuthenticated: true };
     mocks.unread.mockReturnValue(120);
     mockUseMenu.mockReturnValue({ isAdmin: true, portalMenuItems: singlePortal, activePortal: null });

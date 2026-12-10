@@ -10132,6 +10132,7 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      get_required_agreement_status: { Args: never; Returns: Json }
       get_suspect_burst: {
         Args: never
         Returns: {
@@ -10992,6 +10993,10 @@ export type Database = {
         }[]
       }
       soft_delete_qna: { Args: { qna_id_param: number }; Returns: undefined }
+      submit_required_agreement: {
+        Args: { p_privacy_accepted: boolean; p_terms_accepted: boolean }
+        Returns: Json
+      }
       sync_user_profiles_from_queue: {
         Args: { max_rows?: number }
         Returns: {

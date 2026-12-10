@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
 import { parseWalletSummary } from '@/lib/wallet/parse';
 import { callRpc } from '@/lib/supabase/typed-rpc';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 export async function GET() {
   const user = await getServerUser();
@@ -13,6 +14,9 @@ export async function GET() {
     return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
   }
   const supabase = await createSupabaseServerClient();
+  // 필수 약관 동의 전에는 잔액을 내주지 않는다(PICNIC-3353, D6).
+  const agreementDenied = await requireAgreementForUser(supabase, user.id);
+  if (agreementDenied) return agreementDenied;
   const { data, error } = await callRpc(supabase, 'get_wallet_summary');
   if (error) {
     console.error('[/api/user/wallet] get_wallet_summary error:', error.message);

@@ -24,6 +24,11 @@ import {
 
 import { performInstantUserAuthImpl, checkTokenStatusFromCookiesImpl } from './auth-store-auth';
 import { signOutImpl, loadUserProfileImpl } from './auth-store-profile';
+import {
+  clearProfileConfirmation,
+  getConfirmedProfileUserId,
+  invalidateProfileConfirmation,
+} from './auth-store-profile-confirmation';
 
 // Re-export AuthContextType so that consumers can keep importing from './auth-store'
 export type { AuthContextType } from './auth-store-types';
@@ -101,6 +106,10 @@ export class AuthStore implements AuthStoreAccessor {
         if (hasStoredToken) {
           debugLog('🚀 [AuthStore] 쿠키 토큰 존재 → 순수 getUser() 기반 빠른 인증 처리');
           this.supabaseClient = createBrowserSupabaseClient();
+          // 확인 기록(D12)만 세션을 따라가게 한다. 탭 복귀마다 오는 SIGNED_IN 에 재인증하지 않으려고 좁게 둔다.
+          this.supabaseClient.auth.onAuthStateChange((event: string, session: any) => {
+            this.syncProfileConfirmation(event, session);
+          });
 
           this.performInstantUserAuth();
           return;
@@ -130,6 +139,8 @@ export class AuthStore implements AuthStoreAccessor {
 
         // 인증 상태 변경 리스너
         this.supabaseClient.auth.onAuthStateChange(async (event: string, session: any) => {
+          // 아래 await 전에 기록을 지워야 감시자가 요청을 바로 끊는다.
+          this.syncProfileConfirmation(event, session);
           debugLog(`[AuthStore] onAuthStateChange 이벤트 발생: ${event}`, { session });
 
           if (event === 'SIGNED_IN' && session?.user) {
@@ -191,6 +202,26 @@ export class AuthStore implements AuthStoreAccessor {
     }
   }
 
+  /**
+   * 확인 기록(D12)이 브라우저 세션의 사용자만 가리키게 한다. 동기로 지운다: SDK 잠금 안에서 불릴 수 있어
+   * 사용자를 다시 읽지 않고, 감시자가 진행 중인 요청을 곧바로 끊게 한다.
+   */
+  private syncProfileConfirmation(event: string, session: any): void {
+    const sessionUserId = session?.user?.id;
+    const confirmedUserId = getConfirmedProfileUserId();
+    // 저장된 토큰 경로는 재인증하지 않아 저장소 사용자가 이전 사용자로 남는다. 기록이 비어도 그와 대조한다.
+    const storeUserId = this.state.user?.id;
+    const otherUser =
+      !!sessionUserId &&
+      ((!!confirmedUserId && sessionUserId !== confirmedUserId) || (!!storeUserId && sessionUserId !== storeUserId));
+    // 세션 없는 INITIAL_SESSION 은 지우지 않는다: 첫 세션 읽기가 일시 오류로 실패해도 로그인은 유지된다.
+    // 세션이 정말 없어지면 SDK 가 SIGNED_OUT 을 따로 보낸다.
+    // 세대도 함께 올려, 그 전에 보낸 프로필 요청의 늦은 200 이 기록을 되살리지 않게 한다.
+    if (event === 'SIGNED_OUT' || otherUser) {
+      invalidateProfileConfirmation();
+    }
+  }
+
   private async initialize() {
     if (!this.supabaseClient) {
       console.warn('⚠️ [AuthStore] Supabase 클라이언트가 없어 초기화를 건너뜁니다.');
@@ -234,6 +265,12 @@ export class AuthStore implements AuthStoreAccessor {
   updateState(newState: AuthContextType) {
     if (newState.isAuthenticated || newState.user || newState.session) replaySignals.setAuth('authenticated');
     else if (!newState.isInitialized || newState.isLoading) replaySignals.setAuth('unknown');
+    // 프로필 확인 기록(D12)은 같은 사용자와 그 프로필이 그대로일 때만 유지한다.
+    // 로그아웃·다른 사용자로의 변경·프로필 교체는 모두 여기를 지난다.
+    const confirmedUserId = getConfirmedProfileUserId();
+    if (confirmedUserId && (newState.user?.id !== confirmedUserId || newState.userProfile?.id !== confirmedUserId)) {
+      clearProfileConfirmation();
+    }
     const prevState = this.state;
     this.state = newState;
 

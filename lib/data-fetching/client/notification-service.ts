@@ -99,6 +99,28 @@ export function getLocalizedText(
   );
 }
 
+/** 확인한 회원의 요청(lib/supabase/member-request.ts)이 주는 중단 신호와 고정 토큰. */
+export interface MemberQueryRequest {
+  signal: AbortSignal;
+  authorization: string;
+}
+
+type PinnableQuery<T> = T & {
+  abortSignal(signal: AbortSignal): PinnableQuery<T>;
+  setHeader(name: string, value: string): PinnableQuery<T>;
+};
+
+/**
+ * 신호와 Authorization 을 싣는다. SDK 는 호출자가 붙인 Authorization 을 바꾸지 않아,
+ * 다른 탭이 세션을 바꿔도 확인한 회원의 토큰으로만 보낸다(PICNIC-3353 D12).
+ */
+function pin<T>(query: T, signal?: AbortSignal, authorization?: string): T {
+  let pinned = query as PinnableQuery<T>;
+  if (signal) pinned = pinned.abortSignal(signal);
+  if (authorization) pinned = pinned.setHeader('Authorization', authorization);
+  return pinned;
+}
+
 /**
  * 알림함 서비스
  * 앱의 NotificationInboxService와 동일한 로직 구현
@@ -112,53 +134,59 @@ export class NotificationInboxService {
     options: NotificationFetchOptions = {}
   ): Promise<UserNotification[]> {
     try {
-      const { from = 0, limit = 20 } = options;
+      const { from = 0, limit = 20, signal, authorization } = options;
       const supabase = createBrowserSupabaseClient();
 
-      // 현재 사용자 확인
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      // 현재 사용자 확인. 부르는 쪽이 회원을 주면 세션을 묻지 않는다.
+      const user = options.userId
+        ? { id: options.userId }
+        : (await supabase.auth.getUser()).data.user;
       const fetchCount = Math.min(from + limit, 200); // 과도한 로드 방지 상한
 
       // 개인 알림
       let userRows: UserNotificationRow[] = [];
       try {
         if (user) {
-          const { data, error } = await supabase
+          const query = supabase
             .from('user_notifications')
             .select('*')
             .eq('user_id', user.id)
             .order('created_at', { ascending: false })
             .limit(fetchCount);
+          const { data, error } = await pin(query, signal, authorization);
 
           if (error) {
-            console.warn('개인 알림 조회 실패:', error);
+            // 부르는 쪽이 중단한 조회는 실패가 아니다.
+            if (!signal?.aborted) console.warn('개인 알림 조회 실패:', error);
           } else {
             userRows = (data || []) as UserNotificationRow[];
           }
         }
       } catch (error) {
-        console.warn('개인 알림 조회 중 오류:', error);
+        if (!signal?.aborted) console.warn('개인 알림 조회 중 오류:', error);
       }
+      // 중단됐으면 버릴 결과다. 방송 알림도 읽지 않는다.
+      if (signal?.aborted) return [];
 
-      // 방송 알림
+      // 방송 알림. 로그인 회원만 읽을 수 있어 개인 알림과 같은 신호·토큰으로 보낸다.
       let broadcastRows: BroadcastNotificationRow[] = [];
       try {
-        const { data, error } = await supabase
+        const query = supabase
           .from('broadcast_notifications')
           .select('*')
           .order('created_at', { ascending: false })
           .limit(fetchCount);
+        const { data, error } = await pin(query, signal, authorization);
 
         if (error) {
-          console.warn('방송 알림 조회 실패:', error);
+          if (!signal?.aborted) console.warn('방송 알림 조회 실패:', error);
         } else {
           broadcastRows = (data || []) as BroadcastNotificationRow[];
         }
       } catch (error) {
-        console.warn('방송 알림 조회 중 오류:', error);
+        if (!signal?.aborted) console.warn('방송 알림 조회 중 오류:', error);
       }
+      if (signal?.aborted) return [];
 
       // 변환
       const userList = userRows.map(transformUserNotification);
@@ -187,25 +215,28 @@ export class NotificationInboxService {
   /**
    * 알림 읽음 처리
    */
-  static async markAsRead(id: number): Promise<boolean> {
+  static async markAsRead(id: number, request?: MemberQueryRequest): Promise<boolean> {
+    const signal = request?.signal;
     try {
       const supabase = createBrowserSupabaseClient();
-      const { error } = await (supabase as any)
+      const update = (supabase as any)
         .from('user_notifications')
         .update({
           is_read: true,
           read_at: new Date().toISOString(),
         })
         .eq('id', id);
+      const { error } = await pin(update, signal, request?.authorization);
 
       if (error) {
-        console.error('알림 읽음 처리 실패:', error);
+        // 부르는 쪽이 중단한 쓰기는 실패가 아니다.
+        if (!signal?.aborted) console.error('알림 읽음 처리 실패:', error);
         return false;
       }
 
       return true;
     } catch (error) {
-      console.error('알림 읽음 처리 중 오류:', error);
+      if (!signal?.aborted) console.error('알림 읽음 처리 중 오류:', error);
       return false;
     }
   }
@@ -214,7 +245,8 @@ export class NotificationInboxService {
    * 읽지 않은 알림 개수 조회
    * 헤더 배지용으로 사용. 회원번호는 부르는 쪽이 안다. 본인 행만 읽는 것은 DB 정책(RLS)이 지킨다.
    */
-  static async getUnreadCount(userId: string, signal?: AbortSignal): Promise<number> {
+  static async getUnreadCount(userId: string, request?: MemberQueryRequest): Promise<number> {
+    const signal = request?.signal;
     try {
       const supabase = createBrowserSupabaseClient();
 
@@ -224,7 +256,7 @@ export class NotificationInboxService {
         .select('*', { count: 'exact', head: true })
         .eq('user_id', userId)
         .eq('is_read', false);
-      const { count, error } = await (signal ? unread.abortSignal(signal) : unread);
+      const { count, error } = await pin(unread, signal, request?.authorization);
 
       if (error) {
         if (!signal?.aborted) console.warn('읽지 않은 알림 개수 조회 실패:', error);
@@ -233,7 +265,7 @@ export class NotificationInboxService {
 
       return count || 0;
     } catch (error) {
-      console.error('읽지 않은 알림 개수 조회 중 오류:', error);
+      if (!signal?.aborted) console.error('읽지 않은 알림 개수 조회 중 오류:', error);
       return 0;
     }
   }

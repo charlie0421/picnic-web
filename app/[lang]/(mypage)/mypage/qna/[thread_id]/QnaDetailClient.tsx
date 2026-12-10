@@ -10,6 +10,8 @@ import { useQnaForm } from './useQnaForm';
 import QnaMessageList from './QnaMessageList';
 import QnaMediaModal from './QnaMediaModal';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
+import { openMemberChannel } from '@/lib/supabase/member-realtime';
 
 export default function QnaDetailClient({ thread: initialThread }: QnaDetailClientProps) {
   const [thread, setThread] = useState(initialThread);
@@ -23,31 +25,32 @@ export default function QnaDetailClient({ thread: initialThread }: QnaDetailClie
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [selectedVideo, setSelectedVideo] = useState<string | null>(null);
 
+  // 본인 문의의 상태 변경은 프로필 확인 기록이 가리키는 회원일 때만 구독한다(PICNIC-3353, D12).
+  const confirmedUserId = useConfirmedProfileUserId();
   useEffect(() => {
-    const supabase = createBrowserSupabaseClient();
-    const channel = supabase
-      .channel(`qna_thread_status_${thread.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'qna_threads',
-          filter: `id=eq.${thread.id}`,
-        },
-        (payload) => {
-          const newStatus = payload.new?.status;
-          if (newStatus) {
-            setThread((prev) => ({ ...prev, status: newStatus }));
+    if (!confirmedUserId) return;
+    // JOIN 은 그 회원의 세션 토큰으로, 연결된 소켓에만 바로 보낸다. 기록을 잃으면 지우는 호출 안에서 구독을 끝낸다.
+    return openMemberChannel(createBrowserSupabaseClient(), {
+      userId: confirmedUserId,
+      topic: `qna_thread_status_${thread.id}`,
+      bind: (channel) =>
+        channel.on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'qna_threads',
+            filter: `id=eq.${thread.id}`,
+          },
+          (payload) => {
+            const newStatus = payload.new?.status;
+            if (newStatus) {
+              setThread((prev) => ({ ...prev, status: newStatus }));
+            }
           }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [thread.id]);
+        ),
+    });
+  }, [thread.id, confirmedUserId]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 

@@ -10,11 +10,17 @@ import { CURRENCY_ICON } from '@/lib/wallet/currency-icons';
 import { bonusExpiryDateLabel, type ExpiringBonusMonth } from '@/lib/wallet/expiring-bonus';
 import { fillExampleMonths } from '@/lib/wallet/expiry-example';
 import { jsonFetcher } from '@/lib/wallet/json-fetcher';
+import { RequiredAgreementRedirect } from '@/lib/required-agreement/handle-required-agreement';
 import { msUntilNextKstMidnight } from '@/lib/wallet/next-kst-midnight';
 import type { WalletSummary } from '@/types/wallet';
 
 const WALLET_KEY = '/api/user/wallet';
 const EXPIRING_KEY = '/api/user/wallet/expiring-bonus';
+
+// 필수 약관 동의 전(PICNIC-3353): jsonFetcher 가 동의 화면으로 이동시킨 뒤 던지는 오류다.
+// 실패가 아니라 화면을 떠나는 중이므로 다시 요청하지 않는다.
+const isAgreementRedirect = (error: unknown) => error instanceof RequiredAgreementRedirect;
+const SWR_OPTIONS = { shouldRetryOnError: (error: Error) => !isAgreementRedirect(error) };
 
 /** 재화 / 소멸 예정일 / 수량 3열 표의 한 행 */
 function ExpiryRow({
@@ -50,13 +56,13 @@ export default function ExpiryGuideClient() {
     error: walletError,
     isLoading: walletLoading,
     mutate: mutateWallet,
-  } = useSWR(WALLET_KEY, jsonFetcher<{ wallet: WalletSummary }>);
+  } = useSWR(WALLET_KEY, jsonFetcher<{ wallet: WalletSummary }>, SWR_OPTIONS);
   const {
     data: bonusRes,
     error: bonusError,
     isLoading: bonusLoading,
     mutate: mutateBonus,
-  } = useSWR(EXPIRING_KEY, jsonFetcher<{ months: ExpiringBonusMonth[] }>);
+  } = useSWR(EXPIRING_KEY, jsonFetcher<{ months: ExpiringBonusMonth[] }>, SWR_OPTIONS);
 
   // 코튼캔디는 KST 자정에 소멸한다. 화면을 열어둔 채 자정을 넘기면 이미 사라진 수량과
   // "오늘밤 자정" 문구가 남으므로 경계에서 다시 불러온다.
@@ -83,9 +89,11 @@ export default function ExpiryGuideClient() {
   const bonusMonths = months ?? [];
 
   // jsonFetcher 가 HTTP 오류·success:false 를 throw 하므로 error 만 보면 된다.
-  const walletFailed = !!walletError;
-  const bonusFailed = !!bonusError;
-  const isLoading = walletLoading || bonusLoading;
+  // 동의 화면으로 이동 중이면 실패 문구 대신 로딩을 보여 준다.
+  const redirecting = isAgreementRedirect(walletError) || isAgreementRedirect(bonusError);
+  const walletFailed = !!walletError && !isAgreementRedirect(walletError);
+  const bonusFailed = !!bonusError && !isAgreementRedirect(bonusError);
+  const isLoading = walletLoading || bonusLoading || redirecting;
 
   return (
     <div className="container mx-auto px-4 py-6 max-w-2xl">

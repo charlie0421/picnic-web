@@ -16,11 +16,16 @@ import type { ChartCell } from '@/lib/charts/contract';
 import type { ChartCopy } from '@/lib/charts/copy';
 import type { FandomCopy } from '@/lib/charts/fandom-copy';
 import { PREVIEW_SHOWCASE } from '@/lib/charts/preview-showcase';
+import {
+    isRequiredAgreementResponse,
+    redirectToRequiredAgreement,
+} from '@/lib/required-agreement/handle-required-agreement';
 import styles from './fandom.module.css';
 
 type Props = { locale: string; chart: ChartCopy; copy: FandomCopy; preview: boolean };
 type Campaign = FandomReport['campaigns'][number];
-type RequestState<T> = { key: string; data?: T; error?: number };
+// agreement: 403 REQUIRED_AGREEMENT 인데 이 호스트에서 동의 화면으로 보낼 수 없었다.
+type RequestState<T> = { key: string; data?: T; error?: number; agreement?: boolean };
 const groups: {
     title: 'audience' | 'adAudience' | 'paidImpact';
     keys: FandomMetric[];
@@ -62,8 +67,14 @@ function useProjection<T>(query: string, parse: (raw: unknown) => T, preview: bo
                     credentials: 'same-origin',
                 });
                 if (!r.ok) {
-                    if (active && document.visibilityState !== 'hidden')
-                        setState({ key: query, error: r.status });
+                    // 필수 약관 동의 전(PICNIC-3353): 화면 판정이 없어 여기서 동의 화면으로 보낸다.
+                    // 권한 없음 문구를 띄우거나 다시 요청하지 않는다. JSON 이 아닌 403 은 평소 경로다.
+                    // 차트 호스트에서는 이동하지 못한다(동의 화면이 주 호스트에 있고 세션은 호스트 전용). 그때는 안내를 보인다.
+                    const body = r.status === 403 ? await r.json().catch(() => undefined) : undefined;
+                    if (active && document.visibilityState !== 'hidden') {
+                        if (!isRequiredAgreementResponse(r.status, body)) setState({ key: query, error: r.status });
+                        else if (!redirectToRequiredAgreement()) setState({ key: query, error: r.status, agreement: true });
+                    }
                     return;
                 }
                 if (preview !== (r.headers.get('X-Picnic-Data') === 'synthetic'))
@@ -84,6 +95,7 @@ function useProjection<T>(query: string, parse: (raw: unknown) => T, preview: bo
     return {
         data: state.key === query ? state.data : undefined,
         error: state.key === query ? state.error : undefined,
+        agreement: state.key === query && !!state.agreement,
         retry: () => {
             setState({ key: '' });
             setRevision((v) => v + 1);
@@ -329,7 +341,29 @@ export default function FandomExplorer({ locale, chart: c, copy: f, preview }: P
                         <div role="status">
                             {report.error || campaigns.error ? (
                                 <div className={styles.notice}>
-                                    {report.error === 403 || campaigns.error === 403 ? (
+                                    {report.agreement || campaigns.agreement ? (
+                                        // 동의는 계정별로 서버에 저장된다. 같은 계정이 주 사이트나 앱에서 동의하면 다시 시도가 성공한다.
+                                        // 자동으로 이동하지 않는다. 동의 화면이 어느 계정에 적용되는지 보여 준다.
+                                        <>
+                                            {f.agreementRequired}{' '}
+                                            <a
+                                                href={`/${locale}/required-agreement`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                            >
+                                                {f.agreementAction}
+                                            </a>{' '}
+                                            ·{' '}
+                                            <button
+                                                onClick={() => {
+                                                    report.retry();
+                                                    campaigns.retry();
+                                                }}
+                                            >
+                                                {c.retry}
+                                            </button>
+                                        </>
+                                    ) : report.error === 403 || campaigns.error === 403 ? (
                                         <>
                                             {company ? f.forbidden : c.error} ·{' '}
                                             <a href={`/${locale}/charts/business`}>{c.b2bAction}</a>

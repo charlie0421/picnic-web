@@ -43,7 +43,10 @@ beforeEach(() => {
       } };
     } };
   });
-  mocks.session.mockResolvedValue({ auth: { getUser: mocks.getUser }, from: mocks.profileTable });
+  // PICNIC-3353: 동의 상태 RPC 는 동의한 회원으로 답한다.
+  mocks.session.mockResolvedValue({ auth: { getUser: mocks.getUser }, from: mocks.profileTable,
+    rpc: async () => ({ data: { user_id: USER, agreed: true, terms: '2026-12-01T09:00:00.000Z',
+      privacy: '2026-12-01T09:00:00.000Z' }, error: null }) });
   mocks.deps.mockReturnValue({ marker: 'deps' });
   for (const fn of [mocks.confirm, mocks.status, mocks.lookup]) fn.mockResolvedValue({ state: 'PENDING', orderId: ORDER });
   mocks.checkout.mockResolvedValue({ state: 'READY', orderId: ORDER, environment: 'LIVE', productId: 'STAR_100',

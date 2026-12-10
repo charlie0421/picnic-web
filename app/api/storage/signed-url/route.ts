@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
+import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 import {
   extractSupabaseStorageReference,
   type AvatarTransformOptions,
@@ -86,6 +87,11 @@ export async function POST(request: NextRequest) {
   if (await isWithdrawnUser(user.id, { failClosed: true })) {
     return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
   }
+
+  // 필수 약관 동의 전에는 서명하지 않는다(PICNIC-3353, D6). 동의 상태는 관리자 키가 아닌
+  // 요청 사용자 세션으로 읽는다(아래 서명용 관리자 클라이언트와 다르다).
+  const agreementDenied = await requireAgreementForUser(await createSupabaseServerClient(), user.id);
+  if (agreementDenied) return agreementDenied;
 
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     return NextResponse.json(

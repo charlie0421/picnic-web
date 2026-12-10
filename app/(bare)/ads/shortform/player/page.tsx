@@ -7,6 +7,11 @@ import { AntiAbuseError, mapAntiAbuseError } from '@/lib/anti-abuse/handler';
 import { RateLimitedDialog } from '@/components/anti-abuse/RateLimitedDialog';
 import { attributedDestination } from '@/lib/charts/campaign-destination';
 import HlsVideo from '@/components/client/HlsVideo';
+import { readBrowserIdentity } from '@/lib/required-agreement/browser-identity';
+import { browserAgreementTransport } from '@/lib/required-agreement/browser-transport';
+import { createRequiredAgreementClient, requiredAgreementErrorKind } from '@/lib/required-agreement/client';
+import { isAgreementComplete } from '@/lib/required-agreement/contract';
+import { redirectToRequiredAgreement } from '@/lib/required-agreement/handle-required-agreement';
 
 type IssuedAd = {
   id: string;
@@ -15,6 +20,16 @@ type IssuedAd = {
   cta_url?: string | null;
   rewards: { view: number; more: number };
 };
+
+// 발급받은 사용자의 세션일 때만 그 토큰을 준다. 호출자는 이 비교 뒤 await 없이 바로 보낸다.
+function issuedUserAuth(
+  session: { access_token?: string; user?: { id?: string } } | null,
+  issuedUserId: string | null,
+): string | null {
+  return session?.access_token && issuedUserId && session.user?.id === issuedUserId
+    ? `Bearer ${session.access_token}`
+    : null;
+}
 
 export default function ShortformAdPlayerPage() {
   const supabase = createBrowserSupabaseClient();
@@ -37,19 +52,34 @@ export default function ShortformAdPlayerPage() {
     return () => data.subscription.unsubscribe();
   }, [supabase]);
 
-  const getAuthToken = useCallback(async () => {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    return token ? `Bearer ${token}` : null;
-  }, [supabase]);
+  // 광고를 발급받은 사용자. 이 페이지에는 확인 기록(D12)이 없어서, 다른 탭이 바꾼 세션의 토큰으로 보내지 않게 고정한다.
+  const issuedUserIdRef = useRef<string | null>(null);
 
   const invokeIssue = useCallback(async () => {
     setIssuing(true);
+    issuedUserIdRef.current = null;
     try {
-      const auth = await getAuthToken();
+      // 발급 함수는 동의를 확인하지 않는다(PICNIC-3353). 발급에 쓸 그 토큰으로 동의 상태를 먼저 읽고,
+      // 동의를 마친 같은 사용자일 때만 같은 토큰으로 발급한다. 다른 탭이 바꾼 세션의 토큰은 쓰지 않는다.
+      const identity = await readBrowserIdentity();
+      if (!identity) throw new Error('no session');
+      let complete = false;
+      try {
+        const state = await createRequiredAgreementClient(browserAgreementTransport).readStatus(identity);
+        complete = isAgreementComplete(state, identity.userId);
+      } catch (error) {
+        // 권한 거절은 동의 전 회원이다. 그 밖의 조회 실패는 광고 없이 둔다.
+        if (requiredAgreementErrorKind(error) !== 'FORBIDDEN') throw error;
+      }
+      if (!complete) {
+        redirectToRequiredAgreement();
+        return;
+      }
+      const auth = `Bearer ${identity.accessToken}`;
+      issuedUserIdRef.current = identity.userId;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/ad-shortform-issue`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
-      if (auth) headers.set('Authorization', auth);
+      headers.set('Authorization', auth);
       const res = await fetch(url, { method: 'GET', headers });
       if (!res.ok) {
         // anti-abuse 429 매핑 — RateLimitedDialog 노출 후 페이지 종료
@@ -71,16 +101,18 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setIssuing(false);
     }
-  }, [getAuthToken]);
+  }, []);
 
   const callView = useCallback(async () => {
     if (!tokens?.view_token || callingView) return;
     setCallingView(true);
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const auth = issuedUserAuth(data.session, issuedUserIdRef.current);
+      if (!auth) return;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/callback-ad-shortform-view`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
-      if (auth) headers.set('Authorization', auth);
+      headers.set('Authorization', auth);
       const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ token: tokens.view_token }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || 'view failed');
@@ -89,16 +121,18 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setCallingView(false);
     }
-  }, [tokens?.view_token, getAuthToken, callingView]);
+  }, [tokens?.view_token, supabase, callingView]);
 
   const callMore = useCallback(async () => {
     if (!tokens?.more_token || callingMore) return;
     setCallingMore(true);
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const auth = issuedUserAuth(data.session, issuedUserIdRef.current);
+      if (!auth) return;
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/callback-ad-shortform-more`;
       const headers = new Headers({ 'Content-Type': 'application/json' });
-      if (auth) headers.set('Authorization', auth);
+      headers.set('Authorization', auth);
       const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ token: tokens.more_token }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || 'more failed');
@@ -107,7 +141,7 @@ export default function ShortformAdPlayerPage() {
     } finally {
       setCallingMore(false);
     }
-  }, [tokens?.more_token, getAuthToken, callingMore]);
+  }, [tokens?.more_token, supabase, callingMore]);
 
   // 페이지 진입 시 광고 발급
   useEffect(() => {
@@ -163,7 +197,8 @@ export default function ShortformAdPlayerPage() {
     // The original destination is always available if measurement fails.
     let next = destination;
     try {
-      const auth = await getAuthToken();
+      const { data } = await supabase.auth.getSession();
+      const auth = issuedUserAuth(data.session, issuedUserIdRef.current);
       if (auth) {
         const response = await fetch(new URL('/rest/v1/rpc/issue_kpop_campaign_click',process.env.NEXT_PUBLIC_SUPABASE_URL),{
           method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(2500),

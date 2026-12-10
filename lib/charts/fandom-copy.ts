@@ -30,5 +30,8 @@ export const fandomCopyKeys = [
     'noMatches',
     'history',
     'coverage',
+    // 차트 호스트의 동의 안내(PICNIC-3353). agreementAction 의 문구는 required_agreement_title 과 같다.
+    'agreementRequired',
+    'agreementAction',
 ] as const;
 export type FandomCopy = Record<(typeof fandomCopyKeys)[number], string>;

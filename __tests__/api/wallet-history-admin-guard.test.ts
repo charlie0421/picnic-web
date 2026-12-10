@@ -9,7 +9,15 @@ vi.mock('@/lib/supabase/server', () => ({
   isWithdrawnUser: async () => false,
   createSupabaseServerClient: vi.fn(async () => ({
     from: () => ({ select: () => ({ eq: () => ({ single: singleMock }) }) }),
-    rpc: rpcMock,
+    // PICNIC-3353: 동의 상태 RPC 는 요청 사용자가 동의한 것으로 답한다. 그 밖의 rpc 는 기존 모의로 보낸다.
+    rpc: async (name: string, ...args: unknown[]) =>
+      name === 'get_required_agreement_status'
+        ? {
+            data: { user_id: (await getServerUserMock())?.id, agreed: true,
+              terms: '2026-12-01T09:00:00.000Z', privacy: '2026-12-01T09:00:00.000Z' },
+            error: null,
+          }
+        : rpcMock(name, ...args),
   })),
   getServerUser: () => getServerUserMock(),
 }));

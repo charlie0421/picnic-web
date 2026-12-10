@@ -6,6 +6,8 @@ import { useLanguageStore } from '@/stores/languageStore';
 import { Language, settings } from '@/config/settings';
 import { useGlobalLoading } from '@/contexts/GlobalLoadingContext';
 import { replaySignals } from '@/lib/sentry/replay/signals';
+import { getConfirmedProfileUserId } from '@/lib/supabase/auth-store-profile-confirmation';
+import { createMemberRequestDeadline, openMemberRequest, type MemberRequest } from '@/lib/supabase/member-request';
 type IdleCallback = () => void;
 
 const runWhenIdle = (callback: IdleCallback) => {
@@ -173,12 +175,27 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
             }
             
             // user_profiles.language 업데이트 (로그인한 사용자인 경우에만)
+            // 확인 기록을 잃어 쓰기를 멈췄거나 건너뛰었으면 실패가 아니다.
+            let member: MemberRequest | null = null;
+            let deadline: ReturnType<typeof createMemberRequestDeadline> | null = null;
             try {
               const { createBrowserSupabaseClient } = await import('@/lib/supabase/client');
               const supabase = createBrowserSupabaseClient();
               const { data: { user } } = await supabase.auth.getUser();
-              
+
+              // 필수 약관 동의 전에는 프로필에 쓰지 않는다(PICNIC-3353, D12). 프로필이 로드됐으면 동의한 회원이다.
+              // 이 시점에는 프로필 요청이 보통 아직 진행 중이다. 한 번의 스냅숏으로 판정하면 쓰기를 건너뛰고
+              // locale 쿠키가 이미 생겨 다시 시도하지 않으므로, 저장소의 로드 함수(진행 중 요청 재사용)로 기다린다.
+              let isConfirmedMember = false;
               if (user) {
+                const { AuthStore } = await import('@/lib/supabase/auth-store');
+                const store = AuthStore.getInstance();
+                const cached = store.getState().userProfile;
+                const profile = cached?.id === user.id ? cached : await store.loadUserProfile(user.id);
+                // 같은 id 라도 API 성공 응답으로 확인된 프로필만 동의 증거다(개발 환경 가짜 프로필 제외).
+                isConfirmedMember = profile?.id === user.id && getConfirmedProfileUserId() === user.id;
+              }
+              if (user && isConfirmedMember) {
                 // 언어 코드 정규화 (zh-cn -> zh, zh-tw -> zh-TW 등)
                 let normalizedLanguage: string = detectedLanguage;
                 if (detectedLanguage === 'zh-cn') {
@@ -187,17 +204,32 @@ const LanguageSyncProviderComponent = memo(function LanguageSyncProviderInternal
                   normalizedLanguage = 'zh-TW';
                 }
                 
-                const { error } = await (supabase as any)
-                  .from('user_profiles')
-                  .update({ language: normalizedLanguage })
-                  .eq('id', user.id);
-                
-                if (error) {
-                  console.warn('Failed to update user_profiles.language (device detection):', error);
+                // 확인한 회원의 세션 토큰으로만 쓴다. 기록을 잃으면 곧바로 중단하고 조용히 건너뛴다.
+                // 세션 읽기나 SDK 의 토큰 await 가 끝나지 않아도 감시가 남지 않게 상한을 둔다.
+                deadline = createMemberRequestDeadline();
+                member = await openMemberRequest(supabase, user.id, { outer: deadline.signal });
+                if (member) {
+                  // SDK 가 세션을 기다리는 동안에도 상한이나 기록 손실로 신호가 중단되면 바로 이어 간다.
+                  // 중단은 아래 catch 에서 경고 없이 넘긴다.
+                  const { error } = await member.race<{ error: unknown }>(
+                    (supabase as any)
+                      .from('user_profiles')
+                      .update({ language: normalizedLanguage })
+                      .eq('id', user.id)
+                      .abortSignal(member.signal)
+                      .setHeader('Authorization', member.authorization),
+                  );
+
+                  if (error && !member.signal.aborted) {
+                    console.warn('Failed to update user_profiles.language (device detection):', error);
+                  }
                 }
               }
             } catch (error) {
-              console.warn('Failed to update user_profiles.language (device detection):', error);
+              if (!member?.signal.aborted) console.warn('Failed to update user_profiles.language (device detection):', error);
+            } finally {
+              member?.close();
+              deadline?.clear();
             }
           }
         }

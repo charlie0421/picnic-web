@@ -10,6 +10,8 @@ import { useTranslations } from '@/hooks/useTranslations';
 import { useLanguage } from '@/hooks/useLanguage';
 import { useWithdrawalGuard } from '@/hooks/useWithdrawalGuard';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { useConfirmedProfileUserId } from '@/hooks/useConfirmedProfileUserId';
+import { openMemberChannel } from '@/lib/supabase/member-realtime';
 
 interface QnaClientProps {
   initialQnaThreads: QnaThread[] | null;
@@ -33,36 +35,38 @@ export default function QnaClient({
   const [categories, setCategories] = useState<any[]>([]);
   const ensureActiveMembership = useWithdrawalGuard();
 
+  // 본인 문의의 상태 변경은 프로필 확인 기록이 가리키는 회원일 때만 구독한다(PICNIC-3353, D12).
+  const confirmedUserId = useConfirmedProfileUserId();
   useEffect(() => {
-    if (!qnaThreads?.length) return;
-    const supabase = createBrowserSupabaseClient();
-    const channel = supabase
-      .channel('qna_thread_list')
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'qna_threads',
-        },
-        (payload) => {
-          const updatedId = payload.new?.id;
-          const newStatus = payload.new?.status;
-          if (updatedId && newStatus) {
-            setQnaThreads((prev) =>
-              prev?.map((t) =>
-                t.id === updatedId ? { ...t, status: newStatus } : t
-              ) ?? null
-            );
+    if (!qnaThreads?.length || !confirmedUserId) return;
+    // JOIN 은 그 회원의 세션 토큰으로, 연결된 소켓에만 바로 보낸다. 기록을 잃으면 지우는 호출 안에서 구독을 끝낸다.
+    return openMemberChannel(createBrowserSupabaseClient(), {
+      userId: confirmedUserId,
+      topic: 'qna_thread_list',
+      bind: (channel) =>
+        channel.on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'qna_threads',
+            // 확인한 회원의 행만 받는다. 다른 탭이 계정을 바꿔 채널의 토큰이 먼저 바뀌어도 그 계정의 행은 대상이 아니다.
+            filter: `user_id=eq.${confirmedUserId}`,
+          },
+          (payload) => {
+            const updatedId = payload.new?.id;
+            const newStatus = payload.new?.status;
+            if (updatedId && newStatus) {
+              setQnaThreads((prev) =>
+                prev?.map((t) =>
+                  t.id === updatedId ? { ...t, status: newStatus } : t
+                ) ?? null
+              );
+            }
           }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [qnaThreads?.length]);
+        ),
+    });
+  }, [qnaThreads?.length, confirmedUserId]);
 
   const handleCreateNew = async () => {
     if (await ensureActiveMembership()) {

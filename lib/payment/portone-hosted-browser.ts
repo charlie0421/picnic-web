@@ -1,4 +1,10 @@
 import { isServerOrderUuid, parseServerOrderRequest, type ServerOrderRequest } from './server-order';
+import {
+  isRequiredAgreementResponse,
+  redirectToRequiredAgreement,
+  RequiredAgreementRedirect,
+  REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
+} from '@/lib/required-agreement/handle-required-agreement';
 
 export type HostedEnvironment = 'TEST' | 'LIVE';
 export type HostedQuote = { orderId: string; name: string; amount: number; expiresAt: string; environment: HostedEnvironment };
@@ -58,6 +64,17 @@ async function request(path: string, body?: unknown, statuses: readonly number[]
   const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', cache: 'no-store', credentials: 'same-origin',
     redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000),
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  if (response.status === 403 || response.status === 503) {
+    // checkout 은 503 을 정상 응답으로 받으므로 본문을 복제해 먼저 동의 판정만 본다.
+    const gate = await response.clone().json().catch(() => null);
+    // 필수 약관 동의 전(PICNIC-3353): 주문·결제창을 만들지 않았다. 동의 화면으로 가고 멈춘다.
+    if (isRequiredAgreementResponse(response.status, gate)) {
+      redirectToRequiredAgreement();
+      throw new RequiredAgreementRedirect();
+    }
+    // 동의 상태를 잠시 읽지 못했다. 잠시 뒤 재시도나 다른 결제 수단을 안내하는 상태로 보낸다.
+    if (response.status === 503 && gate?.code === REQUIRED_AGREEMENT_UNAVAILABLE_CODE) throw new HostedUnavailable();
+  }
   if (!statuses.includes(response.status)) {
     const code = path === '/api/payment/orders' ? (await response.json().catch(() => null))?.error : undefined;
     if (response.status === 409 && code === 'WEB_PAYMENT_POLICY_CHANGED') throw new HostedQuoteRefused();

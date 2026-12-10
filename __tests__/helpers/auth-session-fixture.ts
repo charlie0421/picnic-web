@@ -97,6 +97,38 @@ const json = (body: unknown, status = 200) =>
     headers: { 'content-type': 'application/json', 'x-supabase-api-version': '2024-01-01' },
   });
 
+/** 필수 약관 동의 상태 RPC(get_required_agreement_status) 의 답 (PICNIC-3353). */
+export type FixtureAgreement = 'agreed' | 'required' | 'unavailable' | 'forbidden' | 'session-expired';
+
+const AGREED_AT = '2026-12-01T09:00:00.000Z';
+
+/** 요청 토큰의 sub. 응답의 user_id 를 요청 사용자와 맞춘다. */
+function subjectOf(init?: RequestInit): string {
+  const token = (new Headers(init?.headers).get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  try {
+    const sub = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')).sub;
+    return typeof sub === 'string' ? sub : USER_ID;
+  } catch {
+    return USER_ID;
+  }
+}
+
+function agreementReply(kind: FixtureAgreement, userId: string): Response {
+  switch (kind) {
+    case 'agreed':
+      return json({ user_id: userId, agreed: true, terms: AGREED_AT, privacy: AGREED_AT });
+    case 'required':
+      return json({ user_id: userId, agreed: false, terms: AGREED_AT, privacy: null });
+    case 'forbidden':
+      return json({ code: '42501', message: 'inactive', details: null, hint: null }, 403);
+    case 'session-expired':
+      return json({ code: 'PGRST301', message: 'JWT expired', details: null, hint: null }, 401);
+    case 'unavailable':
+    default:
+      return json({ code: '40001', message: 'retry', details: null, hint: null }, 500);
+  }
+}
+
 export class AuthServer {
   /** 지금 유효한 refresh token. null 이면 세션이 폐기됐다. */
   current: string | null;
@@ -113,6 +145,10 @@ export class AuthServer {
   logoutScopes: (string | null)[] = [];
   /** 500 이면 Supabase 로그아웃이 실패한다(auth-js 는 이때 세션을 지우지 않는다). */
   logoutStatus = 204;
+  /** 동의 상태 RPC 의 답. 기본값은 동의 완료라 기존 시험의 결과를 바꾸지 않는다. */
+  agreement: FixtureAgreement = 'agreed';
+  /** 동의 상태 RPC 에 실린 access token(요청 순서). 호출 횟수도 이것으로 센다. */
+  agreementTokens: string[] = [];
   private sequence = 0;
 
   constructor(current: string | null) {
@@ -141,6 +177,10 @@ export class AuthServer {
       const profile = this.withdrawn ? { deleted_at: '2026-01-01T00:00:00Z' } : null;
       const single = new Headers(init?.headers).get('accept')?.includes('pgrst.object');
       return json(single ? profile ?? {} : profile);
+    }
+    if (url.includes('/rest/v1/rpc/get_required_agreement_status')) {
+      this.agreementTokens.push((new Headers(init?.headers).get('authorization') ?? '').replace(/^Bearer\s+/i, ''));
+      return agreementReply(this.agreement, subjectOf(init));
     }
     if (url.includes('/auth/v1/user')) return json(session('unused', nowSeconds() + 3600).user);
     if (url.includes('/auth/v1/logout')) this.logoutScopes.push(new URL(url).searchParams.get('scope'));

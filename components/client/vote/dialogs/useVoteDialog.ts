@@ -9,6 +9,11 @@ import { acquireVoteRequestId, releaseVoteRequestId } from '@/lib/wallet/vote-re
 import { MAX_VOTE_AMOUNT } from '@/lib/wallet/limits';
 import { parseExpiringBonus, type ExpiringBonusMonth } from '@/lib/wallet/expiring-bonus';
 import { findImminentBonus } from '@/lib/wallet/imminent-bonus';
+import {
+  isRequiredAgreementResponse,
+  redirectToRequiredAgreement,
+  REQUIRED_AGREEMENT_UNAVAILABLE_CODE,
+} from '@/lib/required-agreement/handle-required-agreement';
 
 export interface UserBalance {
   starCandy: string;
@@ -18,7 +23,14 @@ export interface UserBalance {
   cottonNextExpiresAt: string | null;
 }
 
-const fetcher = (url: string) => fetch(url).then(res => res.json());
+// 동의 전 회원의 잔액 조회는 403 REQUIRED_AGREEMENT 다. 본문은 success:false 라 잔액은 비고,
+// 화면은 동의 화면으로 간다. 던지지 않는다(SWR 재시도로 같은 거절을 반복하지 않게).
+const fetcher = async (url: string) => {
+  const res = await fetch(url);
+  const body = await res.json();
+  if (isRequiredAgreementResponse(res.status, body)) redirectToRequiredAgreement();
+  return body;
+};
 
 interface UseVoteDialogParams {
   isOpen: boolean;
@@ -172,11 +184,23 @@ export function useVoteDialog({
 
       const result = await response.json();
 
+      // 필수 약관 동의 전이라 서버가 투표를 실행하지 않았다(PICNIC-3353). 동의 화면으로 한 번 가고 멈춘다.
+      // 투표를 다시 보내지 않는다. 동의 뒤에는 사용자가 직접 다시 투표한다.
+      if (isRequiredAgreementResponse(response.status, result)) {
+        redirectToRequiredAgreement();
+        submitLockRef.current = false;
+        return;
+      }
+
         if (!response.ok) {
         // 서버가 기계 코드를 code 로 준다(error 는 구 번들이 그대로 띄울 사람용 문장).
         // 재시도해도 계속 실패하므로 새로고침을 안내한다.
         if (result.code === 'VOTE_CLIENT_UPGRADE_REQUIRED') {
           throw new Error(t('vote_client_upgrade_required'));
+        }
+        // 동의 상태를 잠시 읽지 못했다. 서버의 영어 설명 대신 번역된 일시 오류 문구를 보여 준다.
+        if (result.code === REQUIRED_AGREEMENT_UNAVAILABLE_CODE) {
+          throw new Error(t('required_agreement_error_unavailable'));
         }
         throw new Error(result.error || t('vote_popup_vote_failed'));
       }

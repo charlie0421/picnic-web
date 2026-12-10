@@ -45,6 +45,10 @@ export const KNOWN_ERROR_NAMES = [
   'SupabaseAuthError',
   'SupabaseStorageError',
   'SupabasePostgrestError',
+  // 필수 약관 동의 (PICNIC-3353)
+  'AgreementContractError',
+  'RequiredAgreementError',
+  'RequiredAgreementRedirect',
 ] as const;
 
 export type KnownErrorName = (typeof KNOWN_ERROR_NAMES)[number];

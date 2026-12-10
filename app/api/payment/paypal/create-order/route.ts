@@ -2,6 +2,7 @@ import { withSafeErrors } from '@/utils/with-safe-errors';
 import { NextRequest, NextResponse } from 'next/server';
 import { logSafeError } from '@/utils/log-safe-error';
 import { createServerSupabaseClient, isWithdrawnUser } from '@/lib/supabase/server';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 const PAYPAL_API_URL = process.env.PAYPAL_ENV === 'production'
   ? 'https://api-m.paypal.com'
@@ -53,6 +54,10 @@ export const POST = withSafeErrors('payment.paypal.create_order.post.unhandled',
     if (await isWithdrawnUser(user.id, { failClosed: true })) {
       return NextResponse.json({ error: 'A member who has unsubscribed.' }, { status: 403 });
     }
+
+    // 필수 약관 동의 전에는 결제를 시작하지 않는다(PICNIC-3353, D6). 상품 조회·PayPal 호출 전.
+    const agreementDenied = await requireAgreementForUser(supabase, user.id);
+    if (agreementDenied) return agreementDenied;
 
     const body: CreateOrderRequest = await request.json();
     const { productId } = body;

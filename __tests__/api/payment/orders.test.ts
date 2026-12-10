@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({ user: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseServerClient: async () => ({
     auth: { getUser: mocks.getUser },
+    // PICNIC-3353: 세션 클라이언트의 동의 상태 RPC 는 동의한 회원으로 답한다(fetch 를 쓰지 않는다).
+    rpc: async (name: string) => {
+      expect(name).toBe('get_required_agreement_status');
+      return { data: { user_id: mocks.user, agreed: true, terms: '2026-12-01T09:00:00.000Z',
+        privacy: '2026-12-01T09:00:00.000Z' }, error: null };
+    },
     from: (table: string) => {
       expect(table).toBe('user_profiles');
       return { select: (columns: string) => {

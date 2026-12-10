@@ -13,7 +13,15 @@ vi.mock('next/navigation', () => ({
     usePathname: () => '/en/charts/artists',
     useRouter: () => ({ push: vi.fn() }),
 }));
-afterEach(() => vi.unstubAllGlobals());
+const redirectMock = vi.fn();
+vi.mock('@/lib/required-agreement/handle-required-agreement', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/required-agreement/handle-required-agreement')>()),
+    redirectToRequiredAgreement: (...args: unknown[]) => redirectMock(...args),
+}));
+afterEach(() => {
+    vi.unstubAllGlobals();
+    redirectMock.mockReset();
+});
 
 it.each([true, false])('rejects a search result from the other data source (preview=%s)', async (preview) => {
     const subject = { entity: 'group', id: '11', name: { en: 'Unmatched source' }, group_name: null };
@@ -114,5 +122,88 @@ it('shows the investor preview without the activity history, like the public pag
     await screen.findByRole('heading', { name: en.kpop_fandom.marketValue });
     expect(screen.queryByRole('heading', { name: en.kpop_fandom.history })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Ad viewing markets' })).toBeNull();
+    search = new URLSearchParams();
+});
+
+// PICNIC-3353: 캠페인 목록이 동의 전 회원에게 403 REQUIRED_AGREEMENT 로 답한다.
+// chart.picnic.fan 은 페이지 게이트를 거치지 않으므로 이 화면이 직접 동의 화면으로 보내야 한다.
+const campaignList = { id: '11', entity: 'artist', country: 'ALL', days: '30', mode: 'direct', scope: 'campaign' };
+const renderCampaignList = (answer: () => Response) => {
+    search = new URLSearchParams(campaignList);
+    const fetchMock = vi.fn(async () => answer());
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FandomExplorer locale="en" chart={en.kpop_dashboard} copy={en.kpop_fandom} preview={false} />);
+    return fetchMock;
+};
+
+it('sends a member who has not agreed to the agreement screen once, without the forbidden text', async () => {
+    // 이동을 시작한 경우(주 호스트). 화면은 지금처럼 바꾸지 않는다.
+    redirectMock.mockReturnValue(true);
+    const fetchMock = renderCampaignList(() =>
+        Response.json({ success: false, error: 'agree first', code: 'REQUIRED_AGREEMENT' }, { status: 403 }),
+    );
+    await vi.waitFor(() => expect(redirectMock).toHaveBeenCalledTimes(1));
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(redirectMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
+    expect(screen.queryByText(en.kpop_dashboard.error, { exact: false })).toBeNull();
+    expect(screen.queryByText(en.kpop_fandom.agreementRequired, { exact: false })).toBeNull();
+    expect(screen.queryByRole('link', { name: en.kpop_fandom.agreementAction })).toBeNull();
+    search = new URLSearchParams();
+});
+
+// 차트 호스트에서는 이동하지 않는다(동의 화면은 주 호스트에 있고 세션 쿠키는 호스트 전용이다).
+it('shows the agreement notice in place when the agreement screen cannot be opened here', async () => {
+    redirectMock.mockReturnValue(false);
+    let agreed = false;
+    const fetchMock = renderCampaignList(() =>
+        agreed
+            ? Response.json([{ id: campaignId, name: 'Campaign', shared: false }])
+            : Response.json({ success: false, error: 'agree first', code: 'REQUIRED_AGREEMENT' }, { status: 403 }),
+    );
+    await screen.findByText(en.kpop_fandom.agreementRequired, { exact: false });
+    const link = screen.getByRole('link', { name: en.kpop_fandom.agreementAction });
+    expect(link).toHaveAttribute('href', '/en/required-agreement');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
+    expect(screen.queryByRole('link', { name: en.kpop_dashboard.b2bAction })).toBeNull();
+    expect(redirectMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 같은 계정이 주 사이트나 앱에서 동의한 뒤 다시 시도하면 요청을 다시 보낸다.
+    agreed = true;
+    fireEvent.click(screen.getByRole('button', { name: en.kpop_dashboard.retry }));
+    await screen.findByRole('option', { name: 'Campaign' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(en.kpop_fandom.agreementRequired, { exact: false })).toBeNull();
+    search = new URLSearchParams();
+});
+
+// 세션은 호스트마다 따로라 주 사이트가 다른 계정일 수 있다. 안내는 이 화면에 로그인한 계정이 동의해야 한다고 밝힌다.
+it.each(Object.keys(locales))('the agreement notice names where to agree, on the Picnic site or app (%s)', (file) => {
+    expect(locales[file].kpop_fandom.agreementRequired).toContain('Picnic');
+});
+it('the agreement notice says the account signed in here must agree (en, ko)', () => {
+    expect(en.kpop_fandom.agreementRequired).toContain('with the account that is signed in here');
+    expect(locales['../../../public/locales/ko.json'].kpop_fandom.agreementRequired).toContain('이 화면에 로그인한 계정으로');
+});
+
+it('keeps the forbidden text for a caller without campaign access', async () => {
+    renderCampaignList(() => Response.json({ error: 'forbidden' }, { status: 403 }));
+    await screen.findByText(en.kpop_fandom.forbidden, { exact: false });
+    expect(screen.getByRole('link', { name: en.kpop_dashboard.b2bAction })).toBeInTheDocument();
+    expect(redirectMock).not.toHaveBeenCalled();
+    search = new URLSearchParams();
+});
+
+it('shows the usual retry state when the agreement status cannot be read', async () => {
+    renderCampaignList(() =>
+        Response.json({ success: false, error: 'unavailable', code: 'REQUIRED_AGREEMENT_UNAVAILABLE' }, { status: 503 }),
+    );
+    await screen.findByRole('button', { name: en.kpop_dashboard.error + ' · ' + en.kpop_dashboard.retry });
+    expect(screen.queryByText(en.kpop_fandom.forbidden, { exact: false })).toBeNull();
+    expect(redirectMock).not.toHaveBeenCalled();
     search = new URLSearchParams();
 });

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createSupabaseServerClient, getServerUser, isWithdrawnUser } from '@/lib/supabase/server';
 import { parseExpiringBonus } from '@/lib/wallet/expiring-bonus';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
 
 /**
  * 소멸 예정 보너스 스타캔디 조회.
@@ -19,6 +20,9 @@ export async function GET() {
   }
 
   const supabase = await createSupabaseServerClient();
+  // 필수 약관 동의 전에는 Edge 를 부르지 않는다(PICNIC-3353, D6).
+  const agreementDenied = await requireAgreementForUser(supabase, user.id);
+  if (agreementDenied) return agreementDenied;
   const { data, error } = await supabase.functions.invoke('expiring-bonus', { body: {} });
 
   if (error) {

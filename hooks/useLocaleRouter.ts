@@ -6,6 +6,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useLanguageStore } from '../stores/languageStore';
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE, type Language } from '../config/settings';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { hasLoadedMemberProfile } from '@/lib/required-agreement/handle-required-agreement';
+import { createMemberRequestDeadline, openMemberRequest, type MemberRequest } from '@/lib/supabase/member-request';
 
 interface LocaleRouterReturn {
   currentLocale: Language;
@@ -117,11 +119,16 @@ export function useLocaleRouter(): LocaleRouterReturn {
     }
 
     // user_profiles.language 업데이트 (로그인한 사용자인 경우에만)
+    // 확인 기록을 잃어 쓰기를 멈췄거나 건너뛰었으면 실패가 아니다.
+    let member: MemberRequest | null = null;
+    // 세션 읽기나 SDK 의 토큰 await 가 끝나지 않아도 언어 변경마다 감시가 쌓이지 않게 상한을 둔다.
+    const deadline = createMemberRequestDeadline();
     try {
       const supabase = createBrowserSupabaseClient();
       const { data: { user } } = await supabase.auth.getUser();
-      
-      if (user) {
+
+      // 필수 약관 동의 전에는 프로필에 쓰지 않는다(PICNIC-3353, D12). 프로필이 로드됐으면 동의한 회원이다.
+      if (user && await hasLoadedMemberProfile(user.id)) {
         // 언어 코드 정규화 (zh-cn -> zh, zh-tw -> zh-TW 등)
         let normalizedLanguage: string = locale;
         if (locale === 'zh-cn') {
@@ -130,20 +137,35 @@ export function useLocaleRouter(): LocaleRouterReturn {
           normalizedLanguage = 'zh-TW';
         }
         
-        const { error } = await (supabase as any)
-          .from('user_profiles')
-          .update({ language: normalizedLanguage })
-          .eq('id', user.id);
-        
-        if (error) {
-          console.warn('Failed to update user_profiles.language:', error);
-        } else {
-          console.log('Updated user_profiles.language to:', normalizedLanguage);
+        // 확인한 회원의 세션 토큰으로만 쓴다. 기록을 잃으면 곧바로 중단한다. 쿠키·번역·이동은 그대로 한다.
+        member = await openMemberRequest(supabase, user.id, { outer: deadline.signal });
+        if (member) {
+          // SDK 가 세션을 기다리는 동안에도 상한이나 기록 손실로 신호가 중단되면 바로 이어 간다.
+          // 중단은 아래 catch 에서 경고 없이 넘긴다.
+          const { error } = await member.race<{ error: unknown }>(
+            (supabase as any)
+              .from('user_profiles')
+              .update({ language: normalizedLanguage })
+              .eq('id', user.id)
+              .abortSignal(member.signal)
+              .setHeader('Authorization', member.authorization),
+          );
+
+          if (!member.signal.aborted) {
+            if (error) {
+              console.warn('Failed to update user_profiles.language:', error);
+            } else {
+              console.log('Updated user_profiles.language to:', normalizedLanguage);
+            }
+          }
         }
       }
     } catch (error) {
       // 로그인하지 않은 경우나 업데이트 실패는 무시 (앱 동작에는 영향 없음)
-      console.warn('Failed to update user_profiles.language:', error);
+      if (!member?.signal.aborted) console.warn('Failed to update user_profiles.language:', error);
+    } finally {
+      member?.close();
+      deadline.clear();
     }
 
     // 로컬 번역 로드

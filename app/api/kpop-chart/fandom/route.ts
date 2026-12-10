@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { fandomParams, parseSubjects, parseFandomReport } from '@/lib/charts/fandom';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { isChartPreviewEnabled, sampleFandom } from '@/lib/charts/fandom-preview';
+import { requireAgreementForUser } from '@/lib/required-agreement/server';
+import { isDefinitelySignedOut } from '@/lib/required-agreement/page-gate';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' };
@@ -23,6 +25,17 @@ export async function GET(request: NextRequest) {
             (params.type === 'report' && params.filters.scope === 'campaign')
         ) {
             const client = await createSupabaseServerClient();
+            // 쿠키 세션은 위조할 수 있다. Auth 서버로 확인한 사용자만 회원으로 본다.
+            const { data: verified, error: authError } = await client.auth.getUser();
+            if (!verified?.user) {
+                // Auth 장애는 로그아웃이 아니다. 동의한 회원에게 forbidden 대신 일시 장애로 답한다.
+                if (!isDefinitelySignedOut(authError))
+                    return NextResponse.json({ error: 'unavailable' }, { status: 503, headers });
+                return NextResponse.json({ error: 'forbidden' }, { status: 403, headers });
+            }
+            // 비공개 캠페인 자료는 필수 동의 전에 내주지 않는다(PICNIC-3353, D6).
+            const agreementDenied = await requireAgreementForUser(client, verified.user.id);
+            if (agreementDenied) return agreementDenied;
             const { data } = await client.auth.getSession();
             if (!data.session) return NextResponse.json({ error: 'forbidden' }, { status: 403, headers });
             auth = data.session.access_token;
