@@ -23,6 +23,7 @@ import {
 } from './star-candy-utils';
 import { usePaymentPolling } from './usePaymentPolling';
 import { usePaymentHandlers } from './usePaymentHandlers';
+import { PayPalCheckout, savedLivePayPalProduct } from './PayPalCheckout';
 import { PortOneReviewWindow } from './PortOneReviewWindow';
 import { PortOneHostedCheckout } from './PortOneHostedCheckout';
 import styles from './PortOneHostedCheckout.module.css';
@@ -36,12 +37,14 @@ interface StarCandyProductsPresenterProps {
   error: string | null;
   className?: string;
   reviewerId?: string;
+  payPalLive?: { actorUserId: string; checkout: { clientId: string; policyVersion: string } | null };
 }
 
 export function StarCandyProductsPresenter({
   products,
   error,
   reviewerId,
+  payPalLive,
   className
 }: StarCandyProductsPresenterProps) {
   const { t, currentLanguage } = useLanguageStore();
@@ -52,6 +55,9 @@ export function StarCandyProductsPresenter({
     useState<PaymentMethod>('paypal');
   const reviewOnly = Boolean(PORTONE_HOSTED_CHECKOUT_ENABLED && user && user.id === reviewerId);
   const selectedPaymentMethod = reviewOnly ? 'portone' : hostedCheckoutAllowed ? selectedMethod : 'paypal';
+  const liveActor = user?.is_anonymous === false && user.id !== reviewerId && user.id === payPalLive?.actorUserId
+    ? user.id : null;
+  const liveCheckout = liveActor && !isAdmin && selectedPaymentMethod === 'paypal' ? payPalLive?.checkout : null;
   const dialogContext = useDialog();
   const showLoginRequired = dialogContext.showLoginRequired;
   const showDialog = dialogContext.showDialog;
@@ -84,6 +90,8 @@ export function StarCandyProductsPresenter({
     processingProductId,
     portOneHostedProductId,
     closePortOneHostedCheckout,
+    payPalLiveProductId,
+    closePayPalLiveCheckout,
   } = usePaymentHandlers({
     user,
     selectedPaymentMethod,
@@ -96,9 +104,18 @@ export function StarCandyProductsPresenter({
     showLoginRequired,
     t,
     ensureActiveMembership,
+    payPalLiveAllowed: Boolean(liveCheckout),
   });
 
   const isPortOneSelected = resolvePaymentMethod(selectedPaymentMethod) === 'portone';
+  const [savedLivePayment, setSavedLivePayment] = useState<{ actorUserId: string; productId: string } | null>(null);
+  const [liveStatusActor, setLiveStatusActor] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveActor || payPalLiveProductId || liveStatusActor === liveActor) return;
+    const productId = savedLivePayPalProduct(liveActor);
+    setSavedLivePayment(productId ? { actorUserId: liveActor, productId } : null);
+  }, [liveActor, liveStatusActor, payPalLiveProductId]);
 
   // The static PortOne return page sends only the order id back. Status is always re-read from the server.
   // The id is kept as a bounded nonsecret handle so a login on return (which keeps only the pathname) can resume it.
@@ -167,6 +184,14 @@ export function StarCandyProductsPresenter({
   const hostedProductPreview = hostedName && typeof hostedAmount === 'number' && hostedAmount > 0
     ? { name: hostedName, amount: hostedAmount }
     : null;
+  const showLiveStatus = Boolean(liveActor && liveStatusActor === liveActor);
+  const liveStatus = liveActor && savedLivePayment?.actorUserId === liveActor && !showHostedCheckout && !payPalLiveProductId
+    && (showLiveStatus
+      ? <PayPalCheckout key={`live-status:${liveActor}`} userId={liveActor} productId={savedLivePayment.productId}
+          language={currentLanguage} t={t} liveCheckout={null} onClose={() => setLiveStatusActor(null)} />
+      : <button type="button" onClick={() => setLiveStatusActor(liveActor)} className="rounded-md border px-4 py-2 text-sm">
+          PayPal · {t('label_payment_status')}
+        </button>);
 
   // 서버 컴포넌트에서 완성된 데이터만 전달받음
   // 로딩 상태는 페이지 레벨의 loading.tsx에서 처리됨
@@ -181,6 +206,7 @@ export function StarCandyProductsPresenter({
         >
           {t('button_retry')}
         </button>
+        {liveStatus}
       </div>
     );
   }
@@ -189,6 +215,7 @@ export function StarCandyProductsPresenter({
     return (
       <div className={`text-center py-12 ${className || ''}`}>
         <p className='text-gray-500'>{t('star_candy_no_products')}</p>
+        {liveStatus}
       </div>
     );
   }
@@ -216,13 +243,16 @@ export function StarCandyProductsPresenter({
           className="mb-8"
         />
       </fieldset>}
+      {liveStatus}
 
       <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6'>
         {getSortedProducts(products).map((product, index) => {
           // 추천 상품을 600개, 10,000개 상품만으로 제한 (최대 2개)
           const isFeatured = FEATURED_PRODUCT_AMOUNTS.includes(product.star_candy as typeof FEATURED_PRODUCT_AMOUNTS[number]);
           const isProcessing = processingProductId === product.id;
-          const purchaseDisabled = isProcessing || showHostedCheckout || (reviewOnly ? !(Number(product.web_price_krw) > 0) : !isAdmin);
+          const canPurchase = reviewOnly ? Number(product.web_price_krw) > 0
+            : liveCheckout ? Number(product.web_price_usd) > 0 : isAdmin;
+          const purchaseDisabled = isProcessing || showHostedCheckout || showLiveStatus || Boolean(payPalLiveProductId) || !canPurchase;
 
           return (
             <motion.div
@@ -391,6 +421,11 @@ export function StarCandyProductsPresenter({
           <li>• {t('star_candy_notice_3')}</li>
         </ul>
       </div>
+
+      {liveActor && liveCheckout && payPalLiveProductId && !showHostedCheckout && (
+        <PayPalCheckout key={`live:${liveActor}`} userId={liveActor} productId={payPalLiveProductId}
+          liveCheckout={liveCheckout} language={currentLanguage} t={t} onClose={closePayPalLiveCheckout} />
+      )}
 
       {/* 결제 검증 중 펄스 애니메이션 오버레이 */}
       {isVerifying && (
